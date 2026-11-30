@@ -25,4 +25,4 @@ pydantic-settings==2.16.3
 
 # Sync HTTP client for the FaultMaven core API (kept sync to match Bolt's
 # synchronous listener model — no async/sync bridging in the hot path).
-httpx==0.28.1
+httpx==0.29.0
