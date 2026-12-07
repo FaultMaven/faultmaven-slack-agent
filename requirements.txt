@@ -9,7 +9,7 @@ slack-sdk==3.48.0
 
 # HTTP transport: FastAPI hosts the Slack request handler (/slack/events,
 # /slack/install, /slack/oauth_redirect) plus /health for k8s liveness.
-fastapi==0.165.0
+fastapi==0.165.1
 uvicorn[standard]==0.54.0
 
 # Backs the multi-workspace OAuth stores (per-team bot tokens + OAuth state)
@@ -21,7 +21,7 @@ psycopg2-binary==2.9.13
 
 # Settings / validation
 pydantic==2.14.4
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
 
 # Sync HTTP client for the FaultMaven core API (kept sync to match Bolt's
 # synchronous listener model — no async/sync bridging in the hot path).
