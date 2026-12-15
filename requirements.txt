@@ -4,7 +4,7 @@
 # verification, retry de-dup. Drives both transports: Socket Mode (local dev)
 # and the HTTP/Events + multi-workspace OAuth transport (hosted, the production
 # transport — docs/design.md §10, §16 P5).
-slack-bolt==1.30.0
+slack-bolt==1.31.1
 slack-sdk==3.49.0
 
 # HTTP transport: FastAPI hosts the Slack request handler (/slack/events,
