@@ -9,7 +9,7 @@ slack-sdk==3.53.0
 
 # HTTP transport: FastAPI hosts the Slack request handler (/slack/events,
 # /slack/install, /slack/oauth_redirect) plus /health for k8s liveness.
-fastapi==0.168.3
+fastapi==0.168.4
 uvicorn[standard]==0.58.0
 
 # Backs the multi-workspace OAuth stores (per-team bot tokens + OAuth state)
