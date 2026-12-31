@@ -135,7 +135,8 @@ done when its check conclusions are green, not when local tests pass.
 - In a channel, a plain reply is ignored while its thread has no case. So
   `run_turn_and_post` adds " @mention me when you do." (`_mention_hint`) to every
   failure reply there that invites a resend and does not ask for a mention
-  already. The texts themselves do not say it.
+  already. The `app_mention` handler does the same for a file it could not read,
+  before any turn. The texts themselves do not say it.
 - A turn with a Slack user carries `X-FaultMaven-Requester` (contract 15.6.0):
   `listeners._turn.requester_for(context)`, an HMAC of
   `<enterprise_id or team_id>:<user_id>` keyed by `Settings.requester_key`

@@ -204,7 +204,7 @@ tokens or message payloads; the agent is the only bridge.
 | FaultMaven doesn't respond in a channel | Invite it: `/invite @FaultMaven` (it can only post where it's a member). |
 | The **Ask FaultMaven** shortcut isn't in the ⋮ menu | The workspace admin may need to reinstall the app; confirm you're in a workspace where it's installed. |
 | A reply in a thread is ignored | FaultMaven only continues threads it was summoned into. `@mention` it (or use the shortcut) to open the case first. |
-| "Couldn't read that file" | The file is over 8 MiB or in a channel the bot can't access — put the key text in a text snippet instead. |
+| "Couldn't read that file" | The file is over 8 MiB or in a channel the bot can't access — put the key text in a text snippet instead. In a channel thread that has no investigation yet, `@mention` it with the snippet. |
 | FaultMaven treats a log you pasted as a description, not data | Text in the message, code blocks included, is read as what you say. Click **Yes, save it as data** under the reply if it offers one, or re-send the log as a text snippet (**+** → **Create a text snippet**) or a file. |
 | Your message got a ⏭️ reaction | It arrived while FaultMaven was answering someone else. Resend it after its reply lands. |
 | "FaultMaven couldn't open an investigation" | Your message was not added. Send it again; in a channel, `@mention` it again. |

@@ -317,8 +317,9 @@ def register_events(app: App, fm: FaultMavenClient, store: CaseStore) -> None:
             if placeholder_ts is None:
                 return  # can't post here — /invite @FaultMaven
 
-            # One read of the thread's state, used for both decisions below.
+            # One read of the thread's state, used for the decisions below.
             seeded = store.is_seeded(team_id, channel, thread_ts)
+            has_case = store.get(team_id, channel, thread_ts) is not None
             # Read BEFORE the turn. The flag outlives the write that opens
             # the replacement case and is retired only when a turn lands, so a
             # restart whose first turn fails still explains itself on the retry
@@ -345,9 +346,11 @@ def register_events(app: App, fm: FaultMavenClient, store: CaseStore) -> None:
             # File(s) present but none readable, and no text: decline, as every
             # other surface does, instead of sending a turn with nothing on it.
             if not cleaned and event.get("files") and not files and not snippet_text:
+                # Without a case, a plain reply here is ignored (``_turn._mention_hint``).
+                hint = "" if has_case else " @mention me when you do."
                 try:
                     client.chat_update(
-                        channel=channel, ts=placeholder_ts, text=UNREADABLE_FILES_TEXT
+                        channel=channel, ts=placeholder_ts, text=UNREADABLE_FILES_TEXT + hint
                     )
                 except Exception as exc:  # noqa: BLE001 — decline must never strand the placeholder
                     logger.warning("decline update failed in %s: %s", channel, exc)

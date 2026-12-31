@@ -11,12 +11,14 @@ stand-ins. The other three build the app, or call ``run_turn`` or
 from __future__ import annotations
 
 import logging
+from functools import partial
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
 import listeners._turn as turn_mod
+import listeners.events as events_mod
 from faultmaven import (
     FaultMavenAPIError,
     FaultMavenCredentialError,
@@ -25,6 +27,7 @@ from faultmaven import (
 )
 from listeners import register_listeners
 from rendering import DATA_BOX_BLOCK_ID, DATA_BOX_INPUT_ID
+from slack_files import download_message_content
 from store import CaseStore
 from tests.test_requester import _App, _Response, _Slack
 from tests.test_transport import _app_settings
@@ -107,16 +110,18 @@ def thread(tmp_path, monkeypatch):
         def ack(**_kw) -> None:
             pass
 
-        def send(surface: str, n: int = 1) -> None:
+        def send(surface: str, n: int = 1, files: list | None = None) -> None:
+            said = {"text": "", "files": files} if files else {"text": "and now?"}
             if surface == "mention":
                 app.events["app_mention"](
-                    event={**event, "ts": f"{n}.0", "text": "<@UB> and now?"}, **common)
+                    event={**event, **said, "ts": f"{n}.0", "text": f"<@UB> {said['text']}"},
+                    **common)
             elif surface == "reply":
                 app.events["message"](
-                    event={**event, "ts": f"{n}.0", "channel_type": "channel"}, **common)
+                    event={**event, **said, "ts": f"{n}.0", "channel_type": "channel"}, **common)
             elif surface == "dm":
                 app.events["message"](event={
-                    "channel": channel, "user": "U1", "text": "and now?", "ts": f"{n}.0",
+                    "channel": channel, "user": "U1", **said, "ts": f"{n}.0",
                     "channel_type": "im"}, **common)
             elif surface == "panel":
                 app.panel(payload={**event, "ts": f"{n}.0"}, set_status=lambda _s: None,
@@ -323,6 +328,63 @@ def test_no_mention_is_asked_for_where_a_plain_message_is_answered(
     asked = _send_failing(t, surface, restarting)
     assert "again" in asked or "resend" in asked
     assert "@mention" not in asked
+
+
+def test_a_case_opened_by_the_message_that_failed_needs_no_mention(thread):
+    """The thread had no case before the message, and has one when it is refused."""
+
+    opened = httpx.Response(201, json={"case_id": "case_2"})
+    t = thread("C1", opened, _RATE_LIMITED, _ok(), opened=False)
+
+    t.send("mention", 1)
+    assert t.slack.texts[-1].endswith("Send it again in 30 seconds.")
+    t.send("reply", 2)
+    assert any("the disk filled at 02:14" in text for text in t.slack.texts)
+    assert t.case() == "case_2"
+
+
+_UNREADABLE = [{"id": "F1", "name": "core.dump", "mimetype": "application/octet-stream",
+               "url_private": "https://files.example/core.dump"}]
+_SNIPPET = [{"id": "F2", "name": "Untitled", "mimetype": "text/plain", "mode": "snippet",
+             "url_private": "https://files.example/snippet"}]
+
+
+@pytest.mark.parametrize(
+    ("surface", "channel", "opened", "answered_by", "asked"),
+    [
+        ("mention", "C1", False, "mention", _MENTION_ME),
+        ("mention", "C1", True, "reply", ""),
+        ("reply", "C1", True, "reply", ""),
+        ("dm", "D1", False, "dm", ""),
+    ],
+    ids=["channel-no-case", "channel-case", "reply-case", "dm"],
+)
+def test_what_the_reply_to_an_unreadable_file_asks_for_is_answered(
+    thread, monkeypatch, surface, channel, opened, answered_by, asked
+):
+    def slack_cdn(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/snippet":
+            return httpx.Response(200, content=b"ERROR disk full")
+        return httpx.Response(403)
+
+    monkeypatch.setattr(events_mod, "download_message_content", partial(
+        download_message_content, http_client=httpx.Client(transport=httpx.MockTransport(slack_cdn))))
+    script = [_ok()] if opened else [httpx.Response(201, json={"case_id": "case_2"}), _ok()]
+    t = thread(channel, *script, opened=opened)
+
+    t.send(surface, 1, files=_UNREADABLE)
+    assert t.slack.texts[-1] == (
+        ":information_source: I couldn't read the attached file(s) (too large, or I lack access). "
+        "Put the key part in a text snippet and I'll take it from there." + asked
+    )
+    assert t.backend.requests == []
+
+    if asked:  # a plain reply would not do
+        t.send("reply", 2, files=_SNIPPET)
+        assert t.backend.requests == []
+    t.send(answered_by, 3, files=_SNIPPET)
+    assert b"pasted_content=ERROR+disk+full" in t.backend.requests[-1].content
+    assert any("the disk filled at 02:14" in text for text in t.slack.texts)
 
 
 def test_a_reply_that_asks_for_a_mention_already_does_not_ask_twice(thread):

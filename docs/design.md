@@ -553,9 +553,11 @@ stays below the drain notice, where "resend in a minute" is exactly right.
 **Asking for the mention.** In a channel, a plain reply is ignored while its
 thread has no case (opening it failed, or was never tried). A reply there that
 invites a resend (the `429`, the drain notice, a case that could not be opened)
-therefore ends with "@mention me when you do." It is added in one place, where
-the failure is posted, and never in a thread with a case, in a 1:1 or in the
-side panel: a plain message is answered there.
+therefore ends with "@mention me when you do." `run_turn_and_post` adds it where
+it posts the failure of a turn, and the `app_mention` handler adds it to its reply
+to a file that could not be read, which is sent before any turn. It is never added
+in a thread with a case, in a 1:1 or in the side panel: a plain message is
+answered there.
 
 ### 6.4a Tombstones — why an unlinked thread is not a forgotten one
 
