@@ -86,7 +86,7 @@ TURN_ERROR_TEXT = (
 # case rather than at a re-send: a re-send is a NEW message with a new key, so
 # it would run the turn a second time against state the user never saw. Worded
 # so that it never asserts a commit that didn't happen. A timeout while the case
-# was being opened is not one of these: see case_not_opened_text.
+# was being opened is not one of these: see CASE_NOT_OPENED_TEXT.
 TURN_TIMEOUT_TEXT = (
     ":hourglass: I stopped waiting on the backend — that turn may still have "
     "gone through. Check the case before sending it again: a re-send runs as a "
@@ -244,23 +244,12 @@ CASE_ARCHIVING_TEXT = (
     "This investigation is being archived, so I didn't add your message. "
     "Nothing was saved. Write here again in a minute."
 )
-
-
-def case_not_opened_text(channel_id: str) -> str:
-    """The reply when the thread's case could not be opened (:class:`CaseNotOpenedError`).
-
-    The message was never sent. Whether the case was opened is not known, and
-    does not matter: at worst it is empty. The thread still has no case, so in a
-    channel a plain reply is ignored, and the words ask for an ``@mention``.
-    """
-
-    again = "Please send it again" + ("." if is_dm_channel(channel_id) else " and @mention me.")
-    return (
-        ":warning: FaultMaven couldn't open an investigation, so your message was "
-        f"not added. {again}"
-    )
-
-
+# Opening the thread's case failed, so the message was never sent. Whether the
+# case was opened is not known, and does not matter: at worst it is empty.
+CASE_NOT_OPENED_TEXT = (
+    ":warning: FaultMaven couldn't open an investigation, so your message was "
+    "not added. Please send it again."
+)
 # The turn did NOT commit (another writer advanced the case first), so this is
 # the one 409 where re-sending is the right advice. Kept distinct from
 # CASE_CLOSED_TEXT: telling someone their live case is closed would be wrong,
@@ -403,11 +392,11 @@ class CaseNotOpenedError(FaultMavenError):
 def turn_error_text(exc: Exception, channel_id: str = "") -> str:
     """The user-facing message for a failed turn, by failure class.
 
-    ``channel_id`` only picks how the user is told to go on in the
-    case-not-found, archived and case-not-opened branches (see
-    :func:`case_gone_text`, :func:`case_archived_text`,
-    :func:`case_not_opened_text`); every other branch reads the same on every
-    surface. Without it they read as in a channel.
+    ``channel_id`` only picks the wording of the "start over" hint in the
+    case-not-found and archived branches (see :func:`case_gone_text`,
+    :func:`case_archived_text`); every other branch reads the same on every
+    surface. :func:`_mention_hint` adds what a channel thread without a case
+    needs.
 
     One generic "try again" for everything actively misleads: a 4xx reproduces
     identically on retry, and a timeout's turn may have committed — only
@@ -491,7 +480,7 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
         return RESTARTING_TEXT
     # Below the override: no turn was sent, so sending it after the restart is safe.
     if isinstance(exc, CaseNotOpenedError):
-        return case_not_opened_text(channel_id)
+        return CASE_NOT_OPENED_TEXT
     # Transient — the turn never committed — so this one stays BELOW the
     # shutdown override, where "resend in a minute" is exactly right. It sits
     # above the generic 4xx branch, whose "re-sending the same input won't help"
@@ -600,6 +589,26 @@ def retry_may_help(exc: Exception) -> bool:
     if isinstance(exc, FaultMavenAPIError) and 400 <= exc.status_code < 500:
         return exc.status_code == 429  # a 429 is backpressure, not a bad request
     return True  # transient transport/5xx — TURN_ERROR_TEXT's "please try again"
+
+
+def _mention_hint(
+    text: str, exc: Exception, store: CaseStore, team_id: str, channel: str, thread_ts: str
+) -> str:
+    """What to add to ``text``, the reply to the failure ``exc``.
+
+    In a channel, a plain reply is ignored while its thread has no case. So a
+    reply there that invites the user to send the message again also asks for an
+    ``@mention``, unless it does already.
+    """
+
+    if is_dm_channel(channel) or not retry_may_help(exc) or "@mention" in text:
+        return ""
+    try:
+        has_case = store.get(team_id, channel, thread_ts) is not None
+    except Exception as store_exc:  # noqa: BLE001 — a store closed at shutdown must not cost the reply
+        logger.warning("store read failed in %s: %s", channel, store_exc)
+        return ""
+    return "" if has_case else " @mention me when you do."
 
 
 def notification_text(result: TurnResult) -> str:
@@ -1484,7 +1493,8 @@ def run_turn_and_post(
                 raise
     except Exception as exc:  # noqa: BLE001 — last line of defense for a bg turn
         logger.exception("turn failed in %s: %s", channel, exc)
-        update(turn_error_text(exc, channel))
+        reply = turn_error_text(exc, channel)
+        update(reply + _mention_hint(reply, exc, store, team_id, channel, thread_ts))
         return
 
     # The turn is committed backend-side; deliver_turn_result owns the

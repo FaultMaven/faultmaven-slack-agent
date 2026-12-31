@@ -130,9 +130,12 @@ done when its check conclusions are green, not when local tests pass.
   it is not re-sent, and the thread is told to write again.
 - When `POST /cases` fails with a timeout, a transport error or a 5xx, or its
   answer cannot be used, `run_turn` raises `CaseNotOpenedError`: no turn was sent, so the reply says that
-  the message was not added and quotes nothing of the API. In a channel it asks
-  for an `@mention`: without a case, a plain reply is ignored. The other replies
-  to a 5xx or a timeout are about a turn.
+  the message was not added and quotes nothing of the API. The other replies to a
+  5xx or a timeout are about a turn.
+- In a channel, a plain reply is ignored while its thread has no case. So
+  `run_turn_and_post` adds " @mention me when you do." (`_mention_hint`) to every
+  failure reply there that invites a resend and does not ask for a mention
+  already. The texts themselves do not say it.
 - A turn with a Slack user carries `X-FaultMaven-Requester` (contract 15.6.0):
   `listeners._turn.requester_for(context)`, an HMAC of
   `<enterprise_id or team_id>:<user_id>` keyed by `Settings.requester_key`

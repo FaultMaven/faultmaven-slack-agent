@@ -550,6 +550,13 @@ there too: the resend the drain notice invites would only reach the same
 restart does not bring it back. The version conflict, being transient,
 stays below the drain notice, where "resend in a minute" is exactly right.
 
+**Asking for the mention.** In a channel, a plain reply is ignored while its
+thread has no case (opening it failed, or was never tried). A reply there that
+invites a resend (the `429`, the drain notice, a case that could not be opened)
+therefore ends with "@mention me when you do." It is added in one place, where
+the failure is posted, and never in a thread with a case, in a 1:1 or in the
+side panel: a plain message is answered there.
+
 ### 6.4a Tombstones — why an unlinked thread is not a forgotten one
 
 Unlinking has to stop a thread routing to a case that isn't there. It must not
@@ -657,9 +664,8 @@ all — while `is_unlinked` preserves the memory:
    lifecycle job, §6.2) in our `thread→case` store; that local map is the source
    of truth for "which case is this thread."
    When this call fails (a timeout, a transport error, any 5xx, or an answer that
-   cannot be used), no turn is sent. The reply says that the message was not added and to send it again (in a
-   channel with an `@mention`, since a plain reply is ignored while the thread has
-   no case), and quotes nothing of the API; the next summons creates the case.
+   cannot be used), no turn is sent. The reply says that the message was not added and to send it again, and
+   quotes nothing of the API; the next summons creates the case.
    > **Do not pass the Slack `thread_ts` as `session_id`.** `create_case`
    > *validates* `session_id` against FaultMaven's session service
    > (`routes.py:647`) and rejects anything that isn't a live FaultMaven session.

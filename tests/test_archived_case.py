@@ -114,6 +114,10 @@ def thread(tmp_path, monkeypatch):
             elif surface == "reply":
                 app.events["message"](
                     event={**event, "ts": f"{n}.0", "channel_type": "channel"}, **common)
+            elif surface == "dm":
+                app.events["message"](event={
+                    "channel": channel, "user": "U1", "text": "and now?", "ts": f"{n}.0",
+                    "channel_type": "im"}, **common)
             elif surface == "panel":
                 app.panel(payload={**event, "ts": f"{n}.0"}, set_status=lambda _s: None,
                           say=lambda text="", **kw: slack.chat_postMessage(text=text, **kw),
@@ -133,7 +137,7 @@ def thread(tmp_path, monkeypatch):
 
         return SimpleNamespace(
             send=send, slack=slack, backend=backend, clock=clock,
-            case=lambda: store.get("T1", channel, "TS1"),
+            case=lambda: store.get("T1", channel, "TS1"), close_store=store.close,
         )
 
     yield build
@@ -220,7 +224,7 @@ def test_the_dashboard_address_alone_gives_the_link_and_no_binding(
 # -- the thread's case could not be opened ------------------------------------
 _NOT_OPENED = (
     ":warning: FaultMaven couldn't open an investigation, so your message was not added. "
-    "Please send it again"
+    "Please send it again."
 )
 
 
@@ -252,8 +256,7 @@ def test_a_message_whose_case_could_not_be_opened_was_not_added(
     t = thread(channel, failure, opened, _ok(), opened=False)
 
     t.send(surface, 1)
-    asked = "." if channel == "D1" else " and @mention me."
-    assert t.slack.texts[-1] == _NOT_OPENED + asked
+    assert t.slack.texts[-1] == _NOT_OPENED + ("" if channel == "D1" else _MENTION_ME)
     assert [r.url.path for r in t.backend.requests] == ["/api/v1/cases"]  # no turn sent
     assert t.case() is None
 
@@ -265,20 +268,92 @@ def test_a_message_whose_case_could_not_be_opened_was_not_added(
     assert t.case() == "case_2"
 
 
-def test_in_a_channel_the_words_ask_for_the_message_that_is_answered(thread):
-    """The thread has no case yet, so a reply without a mention is ignored."""
+# -- asking for the mention a channel thread without a case needs --------------
+_MENTION_ME = " @mention me when you do."
+_RATE_LIMITED = httpx.Response(429, json={"detail": "slow down"}, headers={"Retry-After": "30"})
+_NO_DATABASE = _unavailable("DATABASE_UNAVAILABLE", "The database is not answering.")
+_INVITES = pytest.mark.parametrize(
+    ("failure", "restarting"),
+    [(_RATE_LIMITED, False), (_NO_DATABASE, True), (_NO_DATABASE, False)],
+    ids=["429", "restart", "503"],
+)
 
+
+def _send_failing(t, surface: str, restarting: bool) -> str:
+    """Send message 1, the one that fails, and give the reply."""
+
+    if restarting:
+        turn_mod.begin_shutdown()
+    t.send(surface, 1)
+    turn_mod._shutting_down.clear()
+    return t.slack.texts[-1]
+
+
+@_INVITES
+@pytest.mark.parametrize("surface", ["mention", "shortcut"])
+def test_without_a_case_a_channel_is_asked_for_the_mention_that_is_answered(
+    thread, failure, restarting, surface
+):
     opened = httpx.Response(201, json={"case_id": "case_2"})
-    t = thread("C1", httpx.Response(502, text="bad gateway"), opened, _ok(), opened=False)
+    t = thread("C1", failure, opened, _ok(), opened=False)
 
-    t.send("mention", 1)
-    asked = t.slack.texts[-1]
+    asked = _send_failing(t, surface, restarting)
+    if restarting:
+        assert asked == turn_mod.RESTARTING_TEXT + _MENTION_ME
+    elif failure is _RATE_LIMITED:
+        assert asked.endswith("I didn't run that turn. Send it again in 30 seconds." + _MENTION_ME)
+    else:
+        assert asked == _NOT_OPENED + _MENTION_ME
+
     t.send("reply", 2)
     assert t.slack.texts[-1] == asked and len(t.backend.requests) == 1  # ignored
-
-    assert asked.endswith("Please send it again and @mention me.")
     t.send("mention", 3)
     assert any("the disk filled at 02:14" in text for text in t.slack.texts)
+
+
+@_INVITES
+@pytest.mark.parametrize(
+    ("surface", "channel", "opened"),
+    [("mention", "C1", True), ("reply", "C1", True), ("dm", "D1", False), ("panel", "D1", False)],
+)
+def test_no_mention_is_asked_for_where_a_plain_message_is_answered(
+    thread, failure, restarting, surface, channel, opened
+):
+    t = thread(channel, failure, opened=opened)
+    asked = _send_failing(t, surface, restarting)
+    assert "again" in asked or "resend" in asked
+    assert "@mention" not in asked
+
+
+def test_a_reply_that_asks_for_a_mention_already_does_not_ask_twice(thread):
+    t = thread("C1", httpx.Response(302), opened=False)
+    t.send("mention")
+    assert t.slack.texts[-1] == turn_mod.TURN_ERROR_TEXT
+
+
+def test_a_reply_that_does_not_invite_a_resend_asks_for_no_mention(thread):
+    t = thread("C1", httpx.Response(422, json={"detail": "nope"}), opened=False)
+    t.send("mention")
+    assert t.slack.texts[-1].endswith("Re-sending the same input won't help.")
+
+
+def test_a_thread_whose_case_is_gone_keeps_its_own_words(thread):
+    gone = httpx.Response(
+        404, json={"detail": "Case not found"}, headers={"x-error-code": "CASE_NOT_FOUND"}
+    )
+    t = thread("C1", gone)
+    t.send("reply")
+    assert t.case() is None
+    assert t.slack.texts[-1] == turn_mod.case_gone_text("C1")
+
+
+def test_a_store_closed_by_the_shutdown_does_not_cost_the_reply(thread):
+    def closing(request: httpx.Request) -> httpx.Response:
+        t.close_store()
+        raise httpx.ReadError("closed", request=request)
+
+    t = thread("C1", closing, opened=False)
+    assert _send_failing(t, "mention", True) == turn_mod.RESTARTING_TEXT
 
 
 @pytest.mark.parametrize(
