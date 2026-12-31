@@ -6,6 +6,8 @@ import threading
 
 import listeners._turn as turn_mod
 from faultmaven import (
+    CaseArchivedError,
+    CaseArchiveInProgressError,
     CaseDeleteInProgressError,
     CaseTerminalError,
     CaseVersionConflictError,
@@ -254,6 +256,16 @@ def test_version_conflict_yields_to_the_shutdown_notice():
     )
 
 
+def test_an_archived_case_outranks_the_shutdown_notice():
+    """A restart does not bring an archived case back, so neither the drain
+    notice nor its re-armed buttons may promise that a resend works."""
+
+    turn_mod.begin_shutdown()  # autouse fixture clears it again after
+    exc = CaseArchivedError("archived", case_id="case_1")
+    assert "archived and read-only" in turn_error_text(exc, "C1")
+    assert retry_may_help(exc) is False
+
+
 # -- retry_may_help: the same taxonomy, in a form a caller can act on ---------
 def test_retry_may_help_refuses_the_do_not_resend_family():
     """Every class whose message tells the user NOT to re-send must also refuse
@@ -302,6 +314,8 @@ def test_retry_may_help_agrees_with_turn_error_text():
         CaseTerminalError("closed", status_code=409),
         CaseNotFoundError("gone", status_code=404),
         CaseDeleteInProgressError("deleting", status_code=409),
+        CaseArchivedError("archived", case_id="case_1"),
+        CaseArchiveInProgressError("archiving", status_code=503),
         CaseVersionConflictError("stale", status_code=409),
         FaultMavenRateLimitError("slow", retry_after=30),
         FaultMavenAPIError("bad", status_code=422),

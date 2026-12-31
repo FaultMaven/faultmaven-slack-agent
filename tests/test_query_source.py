@@ -6,8 +6,7 @@ from the engine's own offer, and the shortcut's seed was written by this agent.
 So the turn carries ``query_source``: ``chosen`` for a click, ``generated`` for
 every query this agent writes (the shortcut's seed, the summons, a files-only
 message's query, the doctor's smoke turn), and nothing for a typed message
-(core reads absent as ``typed``). The field is sent without moving the
-contract pin.
+(core reads absent as ``typed``).
 
 The client tests drive the real ``FaultMavenClient`` over ``httpx.MockTransport``;
 the listener tests drive the registered handlers through the real pipeline with

@@ -122,6 +122,14 @@ done when its check conclusions are green, not when local tests pass.
   included) or an uncoded 5xx keeps the loop going; a 429 is waited for its `Retry-After`, or ends the loop at once
   when that outlasts the bound (`turn_cap` set for `TENANT_TURN_CAP_EXCEEDED`),
   and a wait that would reach the bound is cut short for one last ask.
+- An archived case refuses every turn: 409 `CASE_ARCHIVED` is
+  `CaseArchivedError`, final while recovering too. The reply links
+  `{FAULTMAVEN_DASHBOARD_URL}/cases/{case_id}`, or names the case id without that
+  setting; the thread stays bound and opens no new case. 503
+  `CASE_ARCHIVE_IN_PROGRESS` is `CaseArchiveInProgressError`: on a first attempt
+  it is not re-sent, and the thread is told to write again. After any other coded
+  5xx above 500 the reply adds "Nothing was saved" only for the codes in
+  `_turn._NOTHING_SAVED_CODES`.
 - A turn with a Slack user carries `X-FaultMaven-Requester` (contract 15.6.0):
   `listeners._turn.requester_for(context)`, an HMAC of
   `<enterprise_id or team_id>:<user_id>` keyed by `Settings.requester_key`
@@ -131,8 +139,8 @@ done when its check conclusions are green, not when local tests pass.
   client holds neither the key nor the raw id. Core orders one account's
   admission by it: workspaces sharing the default credential rotate together.
   Core keeps a per-requester stamp in memory while busy; nothing persists it.
-- A turn says who wrote its `query` (`query_source`, contract 15.18.0, sent
-  without moving the pin): a button click `chosen` (`actions.apply_action`);
+- A turn says who wrote its `query` (`query_source`, contract
+  15.18.0): a button click `chosen` (`actions.apply_action`);
   every query this agent writes `generated` (the shortcut's seed, the summons
   and its empty-turn fallback re-send, a files-only message's query from
   `resolve_query` or a thread reply, preflight's smoke turn). The user's own
@@ -147,7 +155,7 @@ done when its check conclusions are green, not when local tests pass.
   which must agree). Adopting a new contract = move the pin and commit the
   regenerated `faultmaven/api_generated.py` in the same PR. The one exception
   (owner ruling, faultmaven#2717): an additive optional field an older core
-  ignores may be sent ahead of the pin, as `query_source` is.
+  ignores may be sent ahead of the pin, as `query_source` was.
 
 ## Hard rules
 

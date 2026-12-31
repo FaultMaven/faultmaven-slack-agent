@@ -3,6 +3,8 @@
 from .client import (
     BindFailureReason,
     BindStage,
+    CaseArchivedError,
+    CaseArchiveInProgressError,
     CaseDeleteInProgressError,
     CaseNotFoundError,
     CaseTerminalError,
@@ -26,6 +28,8 @@ from .client import (
 __all__ = [
     "BindFailureReason",
     "BindStage",
+    "CaseArchivedError",
+    "CaseArchiveInProgressError",
     "CaseDeleteInProgressError",
     "CaseNotFoundError",
     "CaseTerminalError",

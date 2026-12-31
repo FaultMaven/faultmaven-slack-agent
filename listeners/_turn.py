@@ -29,6 +29,8 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from faultmaven import (
+    CaseArchivedError,
+    CaseArchiveInProgressError,
     CaseDeleteInProgressError,
     CaseNotFoundError,
     CaseTerminalError,
@@ -201,6 +203,61 @@ CASE_DELETING_TEXT = (
     "your message. Give it a moment and write here again: I'll pick it up if "
     "the delete didn't go through, or tell you it's gone."
 )
+#: ``Settings.faultmaven_dashboard_url``, installed once by ``register_listeners``.
+_dashboard_url = ""
+
+
+def configure_dashboard_url(url: str) -> None:
+    """Install the dashboard's origin, for :func:`case_archived_text`'s link."""
+
+    global _dashboard_url
+    _dashboard_url = url.strip().rstrip("/")
+
+
+def case_archived_text(case_id: str, channel_id: str) -> str:
+    """What a thread is told when its case is archived.
+
+    Not :func:`case_gone_text`: the case is there to read, and the thread stays
+    on it, so an @mention in this thread would meet the same refusal.
+    """
+
+    record = (
+        f"Read its record: <{_dashboard_url}/cases/{case_id}>."
+        if _dashboard_url
+        else f"Its record is in the FaultMaven dashboard, case {case_id}."
+    )
+    restart = (
+        "start a new chat with me"
+        if is_dm_channel(channel_id)
+        else "start a new thread and @mention me"
+    )
+    return (
+        "This investigation is archived and read-only, so I didn't add your "
+        f"message. {record} For anything new, {restart}."
+    )
+
+
+# Archiving holds the case and nothing of the turn ran. The next message here is
+# answered, or finds the case archived.
+CASE_ARCHIVING_TEXT = (
+    "This investigation is being archived, so I didn't add your message. "
+    "Nothing was saved. Write here again in a minute."
+)
+#: The coded 5xx answers after which nothing was saved on either call this agent
+#: makes, ``POST /cases`` and the turn (contract 19.13.0), and whose sentence
+#: does not say so. ``DATABASE_UNAVAILABLE`` is not one: on ``POST /cases`` the
+#: request may have been saved, and its sentence says which on both. An unknown
+#: code is not one either.
+_NOTHING_SAVED_CODES = frozenset(
+    {
+        "LLM_INVALID_RESPONSE",
+        "LLM_OVER_CAPACITY",
+        "LLM_PROVIDER_ERROR",
+        "LLM_PROVIDER_UNAVAILABLE",
+        "REVOCATION_STATE_UNKNOWN",
+        "TENANT_TURN_CAP_UNAVAILABLE",
+    }
+)
 # The turn did NOT commit (another writer advanced the case first), so this is
 # the one 409 where re-sending is the right advice. Kept distinct from
 # CASE_CLOSED_TEXT: telling someone their live case is closed would be wrong,
@@ -339,8 +396,9 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
     """The user-facing message for a failed turn, by failure class.
 
     ``channel_id`` only picks the wording of the "start over" hint in the
-    case-not-found branch (see :func:`case_gone_text`); every other branch
-    reads the same on every surface.
+    case-not-found and archived branches (see :func:`case_gone_text`,
+    :func:`case_archived_text`); every other branch reads the same on every
+    surface.
 
     One generic "try again" for everything actively misleads: a 4xx reproduces
     identically on retry, and a timeout's turn may have committed — only
@@ -406,6 +464,11 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
     # "resend it in a minute" would be a promise about a case that may be gone.
     if isinstance(exc, CaseDeleteInProgressError):
         return CASE_DELETING_TEXT
+    # Above the override for the same reason: a restart undoes neither.
+    if isinstance(exc, CaseArchivedError):
+        return case_archived_text(exc.case_id, channel_id)
+    if isinstance(exc, CaseArchiveInProgressError):
+        return CASE_ARCHIVING_TEXT
     # Above the override too: the cap resets at a fixed time that our restart
     # does not bring forward, so "resend it in a minute" would be refused. Above
     # the rate-limit branch below, whose "rate-limiting right now" misnames a
@@ -453,10 +516,11 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
             f"(HTTP {exc.status_code}){suffix} "
             "Re-sending the same input won't help."
         )
-    # A coded 5xx other than a 500 is the app's own answer and commits nothing,
-    # so nothing was saved and a retry is safe. Its detail is a sentence written
-    # for the user ("The AI provider could not process this request."), so it is
-    # shown; an uncoded 5xx may be a proxy's page, and keeps the generic text. A
+    # A coded 5xx other than a 500 is the app's own answer. Its detail is a
+    # sentence written for the user ("The AI provider could not process this
+    # request."), so it is shown, and "nothing was saved" is added only where the
+    # code is sure of it (:data:`_NOTHING_SAVED_CODES`). An uncoded 5xx may be
+    # a proxy's page, and keeps the generic text. A
     # 500 keeps it too: from ``submit_turn`` one that may have committed
     # (``TURN_OUTCOME_UNKNOWN`` or uncoded, contract 15.1.0) arrives as the
     # unknown outcome, and a coded 500 from ``create_case`` says nothing about
@@ -464,10 +528,10 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
     if isinstance(exc, FaultMavenAPIError) and exc.status_code > 500 and exc.code:
         detail = escape_mrkdwn(exc.detail[:200]) if exc.detail else ""
         suffix = f": _{detail}_" if detail else "."
-        return (
-            f":warning: FaultMaven couldn't complete that turn{suffix} "
-            "Nothing was saved, so please try again."
-        )
+        text = f":warning: FaultMaven couldn't complete that turn{suffix}"
+        if exc.code in _NOTHING_SAVED_CODES:
+            text += " Nothing was saved, so please try again."
+        return text
     return TURN_ERROR_TEXT
 
 
@@ -484,7 +548,7 @@ def retry_may_help(exc: Exception) -> bool:
     a timeout's turn may have COMMITTED (a labelled 504's did not, and re-arms), an unreplayable one DID, and a reused
     key's may have (a re-click double-submits it against state the user never
     saw), a dead credential and
-    a concluded case reproduce identically forever, a 4xx rejects the same input every time, and a missing
+    a concluded or archived case reproduce identically forever, a 4xx rejects the same input every time, and a missing
     case has already been unlinked — its retry wouldn't repeat the failure, it
     would land the stale decision on whatever fresh case the thread opens next,
     which is worse than refusing it.
@@ -506,6 +570,7 @@ def retry_may_help(exc: Exception) -> bool:
             FaultMavenCredentialError,
             FaultMavenWorkspaceUnlinkedError,
             CaseTerminalError,
+            CaseArchivedError,
             CaseNotFoundError,
         ),
     ):

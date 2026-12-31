@@ -145,6 +145,10 @@ next time this happens, the investigation starts from what this one learned.
   thread stays busy for that whole wait, so other messages still get ⏭️. Only if
   it runs out does it say it stopped waiting — then check the case before
   re-sending, because a re-send is a new turn.
+- **An archived investigation is read-only.** FaultMaven doesn't add your
+  message to it. It replies with a link to the investigation's record on the
+  Dashboard. For anything new, start a new thread and `@mention` it, or start a
+  new chat with it in a direct message.
 - **It won't fabricate a root cause.** While a case is still open, FaultMaven
   tells you what data it needs rather than posting a confident, made-up
   answer to look decisive. When data is inadequate, it keeps engaging and names
