@@ -603,7 +603,7 @@ def _unavailable(code: str = "DATABASE_UNAVAILABLE", retry_after: str = "5"):
 
     return httpx.Response(
         503,
-        json={"detail": "The database did not answer, so this request was not saved."},
+        json={"detail": "The database is not answering."},
         headers={"x-error-code": code, "Retry-After": retry_after},
     )
 
@@ -762,9 +762,7 @@ def test_a_coded_503_on_a_first_attempt_is_the_answer():
     assert not isinstance(err.value, FaultMavenTimeoutError)
     assert (err.value.status_code, err.value.code) == (503, "DATABASE_UNAVAILABLE")
     assert len(backend.requests) == 1 and clock.waits == []
-    text = _turn.turn_error_text(err.value)
-    assert "this request was not saved" in text  # the API's own sentence, said once
-    assert "Nothing was saved" not in text
+    assert "Nothing was saved" in _turn.turn_error_text(err.value)
     assert _turn.retry_may_help(err.value)
 
 

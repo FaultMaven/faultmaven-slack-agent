@@ -1,5 +1,6 @@
 """An archived case answers a thread with where its record is
-(FaultMaven/faultmaven#3576, contract 19.9.0 and 19.12.0).
+(FaultMaven/faultmaven#3576, contract 19.9.0 and 19.12.0), and a message whose
+case could not be opened with that it was not added.
 
 Each test drives the registered handlers through the real pipeline and the real
 client; only Slack and the API's answers are stand-ins.
@@ -14,13 +15,18 @@ import httpx
 import pytest
 
 import listeners._turn as turn_mod
-from faultmaven import FaultMavenAPIError
+from faultmaven import (
+    FaultMavenAPIError,
+    FaultMavenCredentialError,
+    FaultMavenRateLimitError,
+    FaultMavenWorkspaceUnlinkedError,
+)
 from listeners import register_listeners
 from rendering import DATA_BOX_BLOCK_ID, DATA_BOX_INPUT_ID
 from store import CaseStore
 from tests.test_requester import _App, _Response, _Slack
 from tests.test_transport import _app_settings
-from tests.test_turn_recovery import _Backend, _client, _conflict, _ok
+from tests.test_turn_recovery import _Backend, _client, _conflict, _ok, _read_timeout
 
 _LINK = "Read its record: <https://dash.example/cases/case_1>."
 _REFUSED = "This investigation is archived and read-only, so I didn't add your message."
@@ -32,9 +38,9 @@ _ARCHIVING_TEXT = (
 )
 
 
-def _unavailable(code: str, detail: str, status: int = 503) -> httpx.Response:
+def _unavailable(code: str, detail: str) -> httpx.Response:
     headers = {"x-error-code": code, "Retry-After": "30"}
-    return httpx.Response(status, json={"detail": detail}, headers=headers)
+    return httpx.Response(503, json={"detail": detail}, headers=headers)
 
 
 _ARCHIVING = _unavailable(
@@ -64,17 +70,18 @@ class _FullApp(_App):
 
 @pytest.fixture
 def thread(tmp_path, monkeypatch):
-    """``thread(channel, *answers)``: a thread on ``case_1``, and a driver that
-    sends its n-th message through one surface."""
+    """``thread(channel, *answers)``: a thread on ``case_1`` (on no case yet with
+    ``opened=False``), and a driver that sends its n-th message through one surface."""
 
     monkeypatch.setattr(turn_mod, "_dashboard_url", "")
     monkeypatch.setattr(turn_mod, "_requester_key", "")
     store = CaseStore(str(tmp_path / "cases.db"))
 
-    def build(channel: str, *answers, dashboard_url="https://dash.example/"):
-        store.put("T1", channel, "TS1", "case_1")
-        store.mark_seeded("T1", channel, "TS1")
-        store.record_turn("T1", channel, "TS1", turn_ts="ASK", action_ts="ASK")
+    def build(channel: str, *answers, dashboard_url="https://dash.example/", opened=True):
+        if opened:
+            store.put("T1", channel, "TS1", "case_1")
+            store.mark_seeded("T1", channel, "TS1")
+            store.record_turn("T1", channel, "TS1", turn_ts="ASK", action_ts="ASK")
         backend = _Backend(*answers)
         fm, clock = _client(backend)
         app, slack = _FullApp(), _RecordingSlack()
@@ -208,40 +215,75 @@ def test_the_dashboard_address_alone_gives_the_link_and_no_binding(
     assert settings.install_binding_enabled is False
 
 
-# -- the words after a coded 5xx ----------------------------------------------
-_MAY_BE_SAVED = (
-    "The database could not be reached. Reload before retrying: the request may have been saved."
+# -- the thread's case could not be opened ------------------------------------
+_NOT_OPENED = (
+    ":warning: FaultMaven couldn't open an investigation, so your message was not added. "
+    "Please send it again."
 )
-_NOT_SAVED = (
-    "The database could not be reached or did not answer in time, so this request was not "
-    "saved. Please retry shortly."
+
+
+def _refused_connection(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("refused", request=request)
+
+
+@pytest.mark.parametrize(("surface", "channel"), [("mention", "C1"), ("panel", "D1")])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        _unavailable(
+            "DATABASE_UNAVAILABLE",
+            "The database could not be reached. Reload before retrying: the request may have "
+            "been saved.",
+        ),
+        httpx.Response(502, text="bad gateway"),
+        httpx.Response(500, json={"detail": "Failed to create case"}),
+        _read_timeout,
+        _refused_connection,
+    ],
+    ids=["coded-503", "uncoded-502", "500", "timeout", "connection"],
 )
+def test_a_message_whose_case_could_not_be_opened_was_not_added(
+    thread, failure, surface, channel
+):
+    opened = httpx.Response(201, json={"case_id": "case_2"})
+    t = thread(channel, failure, opened, _ok(), opened=False)
+
+    t.send(surface, 1)
+    assert t.slack.texts[-1] == _NOT_OPENED
+    assert [r.url.path for r in t.backend.requests] == ["/api/v1/cases"]  # no turn sent
+    assert t.case() is None
+
+    t.send(surface, 2)
+    assert [r.url.path for r in t.backend.requests[1:]] == [
+        "/api/v1/cases", "/api/v1/cases/case_2/turns",
+    ]
+    assert any("the disk filled at 02:14" in text for text in t.slack.texts)
+    assert t.case() == "case_2"
 
 
 @pytest.mark.parametrize(
-    ("call", "status", "code", "detail", "added"),
+    "refusal",
     [
-        ("case", 503, "DATABASE_UNAVAILABLE", _MAY_BE_SAVED, False),
-        ("turn", 503, "DATABASE_UNAVAILABLE", _NOT_SAVED, False),
-        ("case", 503, "REVOCATION_STATE_UNKNOWN", "Please retry shortly.", True),
-        ("turn", 503, "REVOCATION_STATE_UNKNOWN", "Please retry shortly.", True),
-        ("turn", 503, "TENANT_TURN_CAP_UNAVAILABLE", "It could not be checked.", True),
-        ("turn", 503, "LLM_OVER_CAPACITY", "High demand.", True),
-        ("turn", 503, "LLM_PROVIDER_UNAVAILABLE", "Unavailable.", True),
-        ("turn", 503, "LLM_INVALID_RESPONSE", "Incomplete.", True),
-        ("turn", 502, "LLM_PROVIDER_ERROR", "Not processed.", True),
-        ("case", 503, "A_CODE_THIS_AGENT_DOES_NOT_KNOW", "Something else.", False),
+        FaultMavenCredentialError("dead"),
+        FaultMavenWorkspaceUnlinkedError("unbound"),
+        FaultMavenRateLimitError("slow down", retry_after=30),
+        FaultMavenAPIError("bad", status_code=422, detail="nope"),
     ],
+    ids=["credential", "unlinked", "429", "422"],
 )
-def test_nothing_was_saved_is_added_only_where_the_code_is_sure(call, status, code, detail, added):
-    fm, _clock = _client(_Backend(_unavailable(code, detail, status)))
+def test_a_refusal_to_open_a_case_keeps_its_own_words(refusal):
+    def create_case(**_kw):
+        raise refusal
 
-    with pytest.raises(FaultMavenAPIError) as err:
-        if call == "case":
-            fm.create_case()
-        else:
-            fm.submit_turn("case_1", idempotency_key="k" * 16, requester=None, query="x")
+    with pytest.raises(type(refusal)) as err:
+        turn_mod.run_turn(
+            SimpleNamespace(create_case=create_case), SimpleNamespace(get=lambda *_a: None),
+            team_id="T1", channel_id="C1", thread_ts="TS1", text="x", requester=None,
+            idempotency_key="k" * 16,
+        )
+    assert err.value is refusal
 
-    text = turn_mod.turn_error_text(err.value)
-    suffix = " Nothing was saved, so please try again." if added else ""
-    assert text == f":warning: FaultMaven couldn't complete that turn: _{detail}_{suffix}"
+
+def test_a_case_not_opened_during_a_restart_says_restarting():
+    turn_mod.begin_shutdown()  # the autouse fixture in conftest clears it again
+    assert turn_mod.turn_error_text(turn_mod.CaseNotOpenedError("x")) == turn_mod.RESTARTING_TEXT

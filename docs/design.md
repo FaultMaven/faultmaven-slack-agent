@@ -656,6 +656,9 @@ all — while `is_unlinked` preserves the memory:
    Persist `(team_id, channel_id, thread_ts) → case_id` (+ last-activity for the
    lifecycle job, §6.2) in our `thread→case` store; that local map is the source
    of truth for "which case is this thread."
+   When this call fails (a timeout, a transport error or any 5xx), no turn is
+   sent. The reply says that the message was not added and to send it again, and
+   quotes nothing of the API; the next summons creates the case.
    > **Do not pass the Slack `thread_ts` as `session_id`.** `create_case`
    > *validates* `session_id` against FaultMaven's session service
    > (`routes.py:647`) and rejects anything that isn't a live FaultMaven session.

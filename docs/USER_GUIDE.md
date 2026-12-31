@@ -207,6 +207,7 @@ tokens or message payloads; the agent is the only bridge.
 | "Couldn't read that file" | The file is over 8 MiB or in a channel the bot can't access — put the key text in a text snippet instead. |
 | FaultMaven treats a log you pasted as a description, not data | Text in the message, code blocks included, is read as what you say. Click **Yes, save it as data** under the reply if it offers one, or re-send the log as a text snippet (**+** → **Create a text snippet**) or a file. |
 | Your message got a ⏭️ reaction | It arrived while FaultMaven was answering someone else. Resend it after its reply lands. |
+| "FaultMaven couldn't open an investigation" | Your message was not added. Send it again; in a channel, `@mention` it again. |
 | "I stopped waiting on the backend" | The turn may still have gone through. Check the case (Dashboard) before re-sending: a re-send runs as a new turn. |
 
 ---

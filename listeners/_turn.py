@@ -38,6 +38,7 @@ from faultmaven import (
     FaultMavenAPIError,
     FaultMavenClient,
     FaultMavenCredentialError,
+    FaultMavenError,
     FaultMavenNothingCommittedError,
     FaultMavenRateLimitError,
     FaultMavenTimeoutError,
@@ -84,8 +85,8 @@ TURN_ERROR_TEXT = (
 # comes, is posted instead. The turn may have committed, so this points at the
 # case rather than at a re-send: a re-send is a NEW message with a new key, so
 # it would run the turn a second time against state the user never saw. Worded
-# to hold whether or not a case/turn had yet been recorded (a create-case
-# timeout reaches here too), so it never asserts a commit that didn't happen.
+# so that it never asserts a commit that didn't happen. A timeout while the case
+# was being opened is not one of these: see CASE_NOT_OPENED_TEXT.
 TURN_TIMEOUT_TEXT = (
     ":hourglass: I stopped waiting on the backend — that turn may still have "
     "gone through. Check the case before sending it again: a re-send runs as a "
@@ -243,20 +244,11 @@ CASE_ARCHIVING_TEXT = (
     "This investigation is being archived, so I didn't add your message. "
     "Nothing was saved. Write here again in a minute."
 )
-#: The coded 5xx answers after which nothing was saved on either call this agent
-#: makes, ``POST /cases`` and the turn (contract 19.13.0), and whose sentence
-#: does not say so. ``DATABASE_UNAVAILABLE`` is not one: on ``POST /cases`` the
-#: request may have been saved, and its sentence says which on both. An unknown
-#: code is not one either.
-_NOTHING_SAVED_CODES = frozenset(
-    {
-        "LLM_INVALID_RESPONSE",
-        "LLM_OVER_CAPACITY",
-        "LLM_PROVIDER_ERROR",
-        "LLM_PROVIDER_UNAVAILABLE",
-        "REVOCATION_STATE_UNKNOWN",
-        "TENANT_TURN_CAP_UNAVAILABLE",
-    }
+# Opening the thread's case failed, so the message was never sent. Whether the
+# case was opened is not known, and does not matter: at worst it is empty.
+CASE_NOT_OPENED_TEXT = (
+    ":warning: FaultMaven couldn't open an investigation, so your message was "
+    "not added. Please send it again."
 )
 # The turn did NOT commit (another writer advanced the case first), so this is
 # the one 409 where re-sending is the right advice. Kept distinct from
@@ -392,6 +384,11 @@ def _turn_cap_text(cap: TurnCapExceededError) -> str:
     return text
 
 
+class CaseNotOpenedError(FaultMavenError):
+    """:func:`run_turn` could not open the thread's case, so its message was
+    never sent. Raised from the failure, which the log keeps."""
+
+
 def turn_error_text(exc: Exception, channel_id: str = "") -> str:
     """The user-facing message for a failed turn, by failure class.
 
@@ -480,6 +477,9 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
         )
     if _shutting_down.is_set():
         return RESTARTING_TEXT
+    # Below the override, whose "resend it in a minute" is as true of it.
+    if isinstance(exc, CaseNotOpenedError):
+        return CASE_NOT_OPENED_TEXT
     # Transient — the turn never committed — so this one stays BELOW the
     # shutdown override, where "resend in a minute" is exactly right. It sits
     # above the generic 4xx branch, whose "re-sending the same input won't help"
@@ -516,22 +516,20 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
             f"(HTTP {exc.status_code}){suffix} "
             "Re-sending the same input won't help."
         )
-    # A coded 5xx other than a 500 is the app's own answer. Its detail is a
-    # sentence written for the user ("The AI provider could not process this
-    # request."), so it is shown, and "nothing was saved" is added only where the
-    # code is sure of it (:data:`_NOTHING_SAVED_CODES`). An uncoded 5xx may be
-    # a proxy's page, and keeps the generic text. A
-    # 500 keeps it too: from ``submit_turn`` one that may have committed
+    # A turn's coded 5xx other than a 500 is the app's own answer and commits
+    # nothing, so nothing was saved and a retry is safe. Its detail is a sentence
+    # written for the user ("The AI provider could not process this request."),
+    # so it is shown; an uncoded 5xx may be a proxy's page, and keeps the generic
+    # text. A 500 keeps it too: one that may have committed
     # (``TURN_OUTCOME_UNKNOWN`` or uncoded, contract 15.1.0) arrives as the
-    # unknown outcome, and a coded 500 from ``create_case`` says nothing about
-    # whether the case was created, so neither is "nothing was saved".
+    # unknown outcome, and the detail of any other says only that it failed.
     if isinstance(exc, FaultMavenAPIError) and exc.status_code > 500 and exc.code:
         detail = escape_mrkdwn(exc.detail[:200]) if exc.detail else ""
         suffix = f": _{detail}_" if detail else "."
-        text = f":warning: FaultMaven couldn't complete that turn{suffix}"
-        if exc.code in _NOTHING_SAVED_CODES:
-            text += " Nothing was saved, so please try again."
-        return text
+        return (
+            f":warning: FaultMaven couldn't complete that turn{suffix} "
+            "Nothing was saved, so please try again."
+        )
     return TURN_ERROR_TEXT
 
 
@@ -1211,7 +1209,17 @@ def run_turn(
     # (ADR-013 D3) — so it is passed on every call, not just used as a store key.
     case_id = store.get(team_id, channel_id, thread_ts)
     if case_id is None:
-        case_id = fm.create_case(title=None, team_id=team_id)
+        try:
+            case_id = fm.create_case(title=None, team_id=team_id)
+        except Exception as exc:
+            # A refusal has words of its own. Any other failure would read as
+            # one of a turn, which may have been saved, and no turn was sent.
+            refused = isinstance(
+                exc, (FaultMavenCredentialError, FaultMavenWorkspaceUnlinkedError)
+            ) or (isinstance(exc, FaultMavenAPIError) and exc.status_code < 500)
+            if refused:
+                raise
+            raise CaseNotOpenedError(f"no case opened: {exc}") from exc
         # Map the thread immediately (unseeded) so the thread stays linked
         # even if this first submit fails: in-thread retries keep routing to
         # the case, and a timed-out-but-committed first turn stays reachable.

@@ -127,9 +127,11 @@ done when its check conclusions are green, not when local tests pass.
   `{FAULTMAVEN_DASHBOARD_URL}/cases/{case_id}`, or names the case id without that
   setting; the thread stays bound and opens no new case. 503
   `CASE_ARCHIVE_IN_PROGRESS` is `CaseArchiveInProgressError`: on a first attempt
-  it is not re-sent, and the thread is told to write again. After any other coded
-  5xx above 500 the reply adds "Nothing was saved" only for the codes in
-  `_turn._NOTHING_SAVED_CODES`.
+  it is not re-sent, and the thread is told to write again.
+- When `POST /cases` fails with a timeout, a transport error or a 5xx,
+  `run_turn` raises `CaseNotOpenedError`: no turn was sent, so the reply says that
+  the message was not added and quotes nothing of the API. The other replies to a
+  5xx or a timeout are about a turn.
 - A turn with a Slack user carries `X-FaultMaven-Requester` (contract 15.6.0):
   `listeners._turn.requester_for(context)`, an HMAC of
   `<enterprise_id or team_id>:<user_id>` keyed by `Settings.requester_key`

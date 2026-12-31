@@ -128,9 +128,9 @@ def test_timeout_class_is_indeterminate_not_retry():
 
 
 def test_plain_5xx_advises_retry():
-    # A raw 5xx APIError reaching here (e.g. from create_case, which is always
-    # retry-safe — it commits no turn) gets the plain retry advice; the turn
-    # path's gateway 502/504 is already converted to a timeout upstream.
+    # A raw 5xx APIError reaching here gets the plain retry advice; the turn
+    # path's gateway 502/504 is already converted to a timeout upstream, and a
+    # failed create_case is a CaseNotOpenedError.
     for code in (500, 502, 503, 504):
         assert (
             turn_error_text(FaultMavenAPIError("x", status_code=code))
@@ -155,7 +155,7 @@ def test_coded_5xx_shows_the_apps_answer_and_advises_retry():
 def test_a_coded_500_is_never_told_nothing_was_saved():
     """#143: a 500 that may have committed (``TURN_OUTCOME_UNKNOWN`` or
     uncoded, contract 15.1.0) arrives from ``submit_turn`` as the unknown
-    outcome; any other 500 reaching here (a coded one, or create_case's) keeps
+    outcome; any other 500 reaching here (a coded one) keeps
     the generic text, which claims nothing about what was saved."""
 
     exc = FaultMavenAPIError(
@@ -321,6 +321,9 @@ def test_retry_may_help_agrees_with_turn_error_text():
         FaultMavenAPIError("bad", status_code=422),
         FaultMavenAPIError("boom", status_code=503),
         FaultMavenAPIError("boom", status_code=502, detail="no", code="LLM_PROVIDER_ERROR"),
+        FaultMavenAPIError("boom", status_code=503, detail="no", code="DATABASE_UNAVAILABLE"),
+        FaultMavenAPIError("boom", status_code=503, detail="no", code="A_NEW_CODE"),
+        turn_mod.CaseNotOpenedError("no case opened"),
         TurnCapExceededError("cap", detail="All used.", retry_after=40000),
         FaultMavenTimeoutError("x", turn_cap=TurnCapExceededError("cap", detail="All used.")),
         RuntimeError("socket reset"),
