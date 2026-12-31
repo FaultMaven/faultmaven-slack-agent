@@ -698,7 +698,9 @@ def test_no_case_is_created_once_shutdown_began():
     )
     assert paths == []
     assert store.case_id is None
-    assert [u["text"] for u in slack.updates] == [_turn.RESTARTING_TEXT]
+    assert [u["text"] for u in slack.updates] == [
+        f"{_turn.RESTARTING_TEXT} @mention me when you do."
+    ]
 
 
 # -- R5: the pins in Settings ----------------------------------------------------------

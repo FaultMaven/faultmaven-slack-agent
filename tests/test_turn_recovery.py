@@ -908,9 +908,10 @@ def test_a_later_refusal_is_reported_as_the_unknown_outcome(later):
             "CaseTerminalError",
         ),
         (_conflict("CASE_DELETE_IN_PROGRESS"), "CaseDeleteInProgressError"),
+        (_conflict("CASE_ARCHIVED"), "CaseArchivedError"),
         (httpx.Response(401, json={"detail": "bad token"}), "FaultMavenAPIError"),
     ],
-    ids=["404", "terminal", "deleting", "401"],
+    ids=["404", "terminal", "deleting", "archived", "401"],
 )
 def test_answers_about_the_turn_still_end_a_recovery(later, expected):
     import faultmaven.client as fm_client

@@ -217,7 +217,8 @@ class Settings(BaseSettings):
     # Where the installing admin authorizes the bind. This is the DASHBOARD's
     # origin, not the API's: the consent screen is a dashboard page that calls
     # the API behind it. Empty disables install-time binding entirely — the
-    # workspace is then bound by an operator instead.
+    # workspace is then bound by an operator instead. It is also where a thread
+    # links to the record of its archived case, for which it is enough alone.
     faultmaven_dashboard_url: str = Field(
         default="", validation_alias="FAULTMAVEN_DASHBOARD_URL"
     )

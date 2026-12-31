@@ -6,6 +6,8 @@ import threading
 
 import listeners._turn as turn_mod
 from faultmaven import (
+    CaseArchivedError,
+    CaseArchiveInProgressError,
     CaseDeleteInProgressError,
     CaseTerminalError,
     CaseVersionConflictError,
@@ -126,9 +128,9 @@ def test_timeout_class_is_indeterminate_not_retry():
 
 
 def test_plain_5xx_advises_retry():
-    # A raw 5xx APIError reaching here (e.g. from create_case, which is always
-    # retry-safe — it commits no turn) gets the plain retry advice; the turn
-    # path's gateway 502/504 is already converted to a timeout upstream.
+    # A raw 5xx APIError reaching here gets the plain retry advice; the turn
+    # path's gateway 502/504 is already converted to a timeout upstream, and a
+    # failed create_case is a CaseNotOpenedError.
     for code in (500, 502, 503, 504):
         assert (
             turn_error_text(FaultMavenAPIError("x", status_code=code))
@@ -150,10 +152,21 @@ def test_coded_5xx_shows_the_apps_answer_and_advises_retry():
     assert retry_may_help(exc) is True
 
 
+def test_an_unknown_coded_503_of_a_turn_was_not_saved_either():
+    """Every 503 of a turn committed nothing (contract 19.13.0), so the words
+    do not depend on a list of known codes."""
+
+    exc = FaultMavenAPIError("x", status_code=503, detail="Try later.", code="A_NEW_CODE")
+    assert turn_error_text(exc) == (
+        ":warning: FaultMaven couldn't complete that turn: _Try later._ "
+        "Nothing was saved, so please try again."
+    )
+
+
 def test_a_coded_500_is_never_told_nothing_was_saved():
     """#143: a 500 that may have committed (``TURN_OUTCOME_UNKNOWN`` or
     uncoded, contract 15.1.0) arrives from ``submit_turn`` as the unknown
-    outcome; any other 500 reaching here (a coded one, or create_case's) keeps
+    outcome; any other 500 reaching here (a coded one) keeps
     the generic text, which claims nothing about what was saved."""
 
     exc = FaultMavenAPIError(
@@ -254,6 +267,16 @@ def test_version_conflict_yields_to_the_shutdown_notice():
     )
 
 
+def test_an_archived_case_outranks_the_shutdown_notice():
+    """A restart does not bring an archived case back, so neither the drain
+    notice nor its re-armed buttons may promise that a resend works."""
+
+    turn_mod.begin_shutdown()  # autouse fixture clears it again after
+    exc = CaseArchivedError("archived", case_id="case_1")
+    assert "archived and read-only" in turn_error_text(exc, "C1")
+    assert retry_may_help(exc) is False
+
+
 # -- retry_may_help: the same taxonomy, in a form a caller can act on ---------
 def test_retry_may_help_refuses_the_do_not_resend_family():
     """Every class whose message tells the user NOT to re-send must also refuse
@@ -302,11 +325,16 @@ def test_retry_may_help_agrees_with_turn_error_text():
         CaseTerminalError("closed", status_code=409),
         CaseNotFoundError("gone", status_code=404),
         CaseDeleteInProgressError("deleting", status_code=409),
+        CaseArchivedError("archived", case_id="case_1"),
+        CaseArchiveInProgressError("archiving", status_code=503),
         CaseVersionConflictError("stale", status_code=409),
         FaultMavenRateLimitError("slow", retry_after=30),
         FaultMavenAPIError("bad", status_code=422),
         FaultMavenAPIError("boom", status_code=503),
         FaultMavenAPIError("boom", status_code=502, detail="no", code="LLM_PROVIDER_ERROR"),
+        FaultMavenAPIError("boom", status_code=503, detail="no", code="DATABASE_UNAVAILABLE"),
+        FaultMavenAPIError("boom", status_code=503, detail="no", code="A_NEW_CODE"),
+        turn_mod.CaseNotOpenedError("no case opened"),
         TurnCapExceededError("cap", detail="All used.", retry_after=40000),
         FaultMavenTimeoutError("x", turn_cap=TurnCapExceededError("cap", detail="All used.")),
         RuntimeError("socket reset"),

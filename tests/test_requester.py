@@ -185,7 +185,8 @@ def test_registering_the_listeners_installs_the_transport_key(monkeypatch, tmp_p
     monkeypatch.setattr(turn_mod, "_requester_key", "")
 
     register_listeners(
-        MagicMock(), MagicMock(), MagicMock(), None, requester_key=settings.requester_key
+        MagicMock(), MagicMock(), MagicMock(), None,
+        requester_key=settings.requester_key, dashboard_url="",
     )
 
     assert requester_for(_ctx()) == _oracle(settings.requester_key, "T1", _USER)

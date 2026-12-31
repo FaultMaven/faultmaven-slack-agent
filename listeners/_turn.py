@@ -29,6 +29,8 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from faultmaven import (
+    CaseArchivedError,
+    CaseArchiveInProgressError,
     CaseDeleteInProgressError,
     CaseNotFoundError,
     CaseTerminalError,
@@ -36,6 +38,7 @@ from faultmaven import (
     FaultMavenAPIError,
     FaultMavenClient,
     FaultMavenCredentialError,
+    FaultMavenError,
     FaultMavenNothingCommittedError,
     FaultMavenRateLimitError,
     FaultMavenTimeoutError,
@@ -82,8 +85,8 @@ TURN_ERROR_TEXT = (
 # comes, is posted instead. The turn may have committed, so this points at the
 # case rather than at a re-send: a re-send is a NEW message with a new key, so
 # it would run the turn a second time against state the user never saw. Worded
-# to hold whether or not a case/turn had yet been recorded (a create-case
-# timeout reaches here too), so it never asserts a commit that didn't happen.
+# so that it never asserts a commit that didn't happen. A timeout while the case
+# was being opened is not one of these: see CASE_NOT_OPENED_TEXT.
 TURN_TIMEOUT_TEXT = (
     ":hourglass: I stopped waiting on the backend — that turn may still have "
     "gone through. Check the case before sending it again: a re-send runs as a "
@@ -200,6 +203,52 @@ CASE_DELETING_TEXT = (
     ":wastebasket: This investigation's case is being deleted, so I didn't add "
     "your message. Give it a moment and write here again: I'll pick it up if "
     "the delete didn't go through, or tell you it's gone."
+)
+#: ``Settings.faultmaven_dashboard_url``, installed once by ``register_listeners``.
+_dashboard_url = ""
+
+
+def configure_dashboard_url(url: str) -> None:
+    """Install the dashboard's origin, for :func:`case_archived_text`'s link."""
+
+    global _dashboard_url
+    _dashboard_url = url.strip().rstrip("/")
+
+
+def case_archived_text(case_id: str, channel_id: str) -> str:
+    """What a thread is told when its case is archived.
+
+    Not :func:`case_gone_text`: the case is there to read, and the thread stays
+    on it, so an @mention in this thread would meet the same refusal.
+    """
+
+    record = (
+        f"Read its record: <{_dashboard_url}/cases/{case_id}>."
+        if _dashboard_url
+        else f"Its record is in the FaultMaven dashboard, case {case_id}."
+    )
+    restart = (
+        "start a new chat with me"
+        if is_dm_channel(channel_id)
+        else "start a new thread and @mention me"
+    )
+    return (
+        "This investigation is archived and read-only, so I didn't add your "
+        f"message. {record} For anything new, {restart}."
+    )
+
+
+# Archiving holds the case and nothing of the turn ran. The next message here is
+# answered, or finds the case archived.
+CASE_ARCHIVING_TEXT = (
+    "This investigation is being archived, so I didn't add your message. "
+    "Nothing was saved. Write here again in a minute."
+)
+# Opening the thread's case failed, so the message was never sent. Whether the
+# case was opened is not known, and does not matter: at worst it is empty.
+CASE_NOT_OPENED_TEXT = (
+    ":warning: FaultMaven couldn't open an investigation, so your message was "
+    "not added. Please send it again."
 )
 # The turn did NOT commit (another writer advanced the case first), so this is
 # the one 409 where re-sending is the right advice. Kept distinct from
@@ -335,12 +384,19 @@ def _turn_cap_text(cap: TurnCapExceededError) -> str:
     return text
 
 
+class CaseNotOpenedError(FaultMavenError):
+    """:func:`run_turn` could not open the thread's case, so its message was
+    never sent. Raised from the failure, which the log keeps."""
+
+
 def turn_error_text(exc: Exception, channel_id: str = "") -> str:
     """The user-facing message for a failed turn, by failure class.
 
     ``channel_id`` only picks the wording of the "start over" hint in the
-    case-not-found branch (see :func:`case_gone_text`); every other branch
-    reads the same on every surface.
+    case-not-found and archived branches (see :func:`case_gone_text`,
+    :func:`case_archived_text`); every other branch reads the same on every
+    surface. :func:`_mention_hint` adds what a channel thread without a case
+    needs.
 
     One generic "try again" for everything actively misleads: a 4xx reproduces
     identically on retry, and a timeout's turn may have committed — only
@@ -406,6 +462,11 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
     # "resend it in a minute" would be a promise about a case that may be gone.
     if isinstance(exc, CaseDeleteInProgressError):
         return CASE_DELETING_TEXT
+    # Above the override for the same reason: a restart undoes neither.
+    if isinstance(exc, CaseArchivedError):
+        return case_archived_text(exc.case_id, channel_id)
+    if isinstance(exc, CaseArchiveInProgressError):
+        return CASE_ARCHIVING_TEXT
     # Above the override too: the cap resets at a fixed time that our restart
     # does not bring forward, so "resend it in a minute" would be refused. Above
     # the rate-limit branch below, whose "rate-limiting right now" misnames a
@@ -417,6 +478,9 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
         )
     if _shutting_down.is_set():
         return RESTARTING_TEXT
+    # Below the override: no turn was sent, so sending it after the restart is safe.
+    if isinstance(exc, CaseNotOpenedError):
+        return CASE_NOT_OPENED_TEXT
     # Transient — the turn never committed — so this one stays BELOW the
     # shutdown override, where "resend in a minute" is exactly right. It sits
     # above the generic 4xx branch, whose "re-sending the same input won't help"
@@ -453,14 +517,13 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
             f"(HTTP {exc.status_code}){suffix} "
             "Re-sending the same input won't help."
         )
-    # A coded 5xx other than a 500 is the app's own answer and commits nothing,
-    # so nothing was saved and a retry is safe. Its detail is a sentence written
-    # for the user ("The AI provider could not process this request."), so it is
-    # shown; an uncoded 5xx may be a proxy's page, and keeps the generic text. A
-    # 500 keeps it too: from ``submit_turn`` one that may have committed
+    # A turn's coded 5xx other than a 500 is the app's own answer and commits
+    # nothing, so nothing was saved and a retry is safe. Its detail is a sentence
+    # written for the user ("The AI provider could not process this request."),
+    # so it is shown; an uncoded 5xx may be a proxy's page, and keeps the generic
+    # text. A 500 keeps it too: one that may have committed
     # (``TURN_OUTCOME_UNKNOWN`` or uncoded, contract 15.1.0) arrives as the
-    # unknown outcome, and a coded 500 from ``create_case`` says nothing about
-    # whether the case was created, so neither is "nothing was saved".
+    # unknown outcome, and the detail of any other says only that it failed.
     if isinstance(exc, FaultMavenAPIError) and exc.status_code > 500 and exc.code:
         detail = escape_mrkdwn(exc.detail[:200]) if exc.detail else ""
         suffix = f": _{detail}_" if detail else "."
@@ -484,7 +547,7 @@ def retry_may_help(exc: Exception) -> bool:
     a timeout's turn may have COMMITTED (a labelled 504's did not, and re-arms), an unreplayable one DID, and a reused
     key's may have (a re-click double-submits it against state the user never
     saw), a dead credential and
-    a concluded case reproduce identically forever, a 4xx rejects the same input every time, and a missing
+    a concluded or archived case reproduce identically forever, a 4xx rejects the same input every time, and a missing
     case has already been unlinked — its retry wouldn't repeat the failure, it
     would land the stale decision on whatever fresh case the thread opens next,
     which is worse than refusing it.
@@ -506,6 +569,7 @@ def retry_may_help(exc: Exception) -> bool:
             FaultMavenCredentialError,
             FaultMavenWorkspaceUnlinkedError,
             CaseTerminalError,
+            CaseArchivedError,
             CaseNotFoundError,
         ),
     ):
@@ -525,6 +589,26 @@ def retry_may_help(exc: Exception) -> bool:
     if isinstance(exc, FaultMavenAPIError) and 400 <= exc.status_code < 500:
         return exc.status_code == 429  # a 429 is backpressure, not a bad request
     return True  # transient transport/5xx — TURN_ERROR_TEXT's "please try again"
+
+
+def _mention_hint(
+    text: str, exc: Exception, store: CaseStore, team_id: str, channel: str, thread_ts: str
+) -> str:
+    """What to add to ``text``, the reply to the failure ``exc``.
+
+    In a channel, a plain reply is ignored while its thread has no case. So a
+    reply there that invites the user to send the message again also asks for an
+    ``@mention``, unless it does already.
+    """
+
+    if is_dm_channel(channel) or not retry_may_help(exc) or "@mention" in text:
+        return ""
+    try:
+        has_case = store.get(team_id, channel, thread_ts) is not None
+    except Exception as store_exc:  # noqa: BLE001 — a store closed at shutdown must not cost the reply
+        logger.warning("store read failed in %s: %s", channel, store_exc)
+        return ""
+    return "" if has_case else " @mention me when you do."
 
 
 def notification_text(result: TurnResult) -> str:
@@ -1146,7 +1230,17 @@ def run_turn(
     # (ADR-013 D3) — so it is passed on every call, not just used as a store key.
     case_id = store.get(team_id, channel_id, thread_ts)
     if case_id is None:
-        case_id = fm.create_case(title=None, team_id=team_id)
+        try:
+            case_id = fm.create_case(title=None, team_id=team_id)
+        except Exception as exc:
+            # A refusal has words of its own. Any other failure would read as
+            # one of a turn, which may have been saved, and no turn was sent.
+            refused = isinstance(
+                exc, (FaultMavenCredentialError, FaultMavenWorkspaceUnlinkedError)
+            ) or (isinstance(exc, FaultMavenAPIError) and exc.status_code < 500)
+            if refused:
+                raise
+            raise CaseNotOpenedError(f"no case opened: {exc}") from exc
         # Map the thread immediately (unseeded) so the thread stays linked
         # even if this first submit fails: in-thread retries keep routing to
         # the case, and a timed-out-but-committed first turn stays reachable.
@@ -1399,7 +1493,8 @@ def run_turn_and_post(
                 raise
     except Exception as exc:  # noqa: BLE001 — last line of defense for a bg turn
         logger.exception("turn failed in %s: %s", channel, exc)
-        update(turn_error_text(exc, channel))
+        reply = turn_error_text(exc, channel)
+        update(reply + _mention_hint(reply, exc, store, team_id, channel, thread_ts))
         return
 
     # The turn is committed backend-side; deliver_turn_result owns the

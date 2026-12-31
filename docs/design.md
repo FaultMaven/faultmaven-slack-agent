@@ -514,12 +514,13 @@ the next message and answering it clearly.
 | **Being deleted** | `409` with `x-error-code: CASE_DELETE_IN_PROGRESS` (contract 14.14.0) | Says the case is being deleted, that the message was not added, and to write here again in a moment. No restart hint, and it outranks the drain notice: a restart does not undo a delete that succeeds. The buttons stay armed: a re-click is refused again while the delete runs, meets the `404` path once the case is gone, and is applied if the delete failed (on a case the agent still drives). **Not** tombstoned: the delete can still fail and keep the case (`500 DELETE_CASE_ERROR`), and once it succeeds the next message meets the `404` above. `DELETE /cases/{id}` is creator-only, so this reaches a thread when the agent runs on an account a human also uses (the default credential with `FAULTMAVEN_DEV_LOGIN_USERNAME`, or a human's `FAULTMAVEN_API_TOKEN`: Slack cases are then created by that account, and that human can delete them), or for a case moved to a human owner (`fm-reassign-cases`) that the agent still reads through a team share (Cloud's workspace Team): there every turn outside a delete is answered `403`, so after a failed delete a message or a re-click gets the `403` reply. Without a share, every turn is a `404`, and this refusal never reaches the thread. |
 | **Version conflict** (*not* a lifecycle event) | `409` with `x-error-code: CASE_VERSION_CONFLICT` | Asks for a re-send — the turn never committed. The **only** 4xx where retrying is the right advice. |
 | **Rate limited** (*not* a lifecycle event) | `429` + `Retry-After` | Says FaultMaven is rate-limiting and quotes the wait ("send it again in 45 seconds" / "about an hour"). Not framed as an error — nothing is broken — and never "re-sending won't help", because a 429 *does* succeed later. |
-| **Archived** | — | Not implemented: the backend has no archive tier yet (**ADR-014**, Proposed). Lands with that ADR, alongside Copilot and the Dashboard. |
+| **Being archived** | `503` with `x-error-code: CASE_ARCHIVE_IN_PROGRESS` (contract 19.12.0) | Says the case is being archived, that nothing was saved, and to write here again in a minute. The agent does not send the turn again by itself. The buttons come back. |
+| **Archived** | `409` with `x-error-code: CASE_ARCHIVED` (contract 19.9.0) | Says the investigation is archived and read-only and that the message was not added, links its record (`{FAULTMAVEN_DASHBOARD_URL}/cases/{case_id}`, or names the case id when that is unset), and points to a new thread, or a new chat in a 1:1. Every message in the thread gets it, and the buttons stay down. **Not** tombstoned, and no new case is opened in the thread: an operator can undo the archiving, and the thread then goes on with the same case. |
 
 The `429` reply quotes a wait rather than saying "try again", because the wait is
 the only actionable part and it spans two orders of magnitude: the backend's
-per-minute session buckets refuse for ~60s, the hourly ones for up to an hour
-(fm#994 split reads and writes into separate pairs). The interval comes from the
+per-minute limits refuse for ~60s, the hourly ones for up to an hour (both per
+account since contract 19.8.0). The interval comes from the
 `Retry-After` **header** — the protocol value the limiter computed for this
 caller, and the only one present when the body is not JSON — with the body's
 `retry_after` as fallback. An unparseable or absent value degrades to "in a
@@ -528,8 +529,8 @@ little while": a guessed number earns the user a second refusal.
 These `409`s are unrelated conflicts sharing one status and needing opposite
 advice, so the client separates them at the boundary by `x-error-code`, matched
 positively: `CASE_TERMINAL` is `CaseTerminalError`, `CASE_DELETE_IN_PROGRESS` is
-`CaseDeleteInProgressError`, `CASE_VERSION_CONFLICT` is
-`CaseVersionConflictError`, and the idempotency and in-progress labels have
+`CaseDeleteInProgressError`, `CASE_ARCHIVED` is `CaseArchivedError`,
+`CASE_VERSION_CONFLICT` is `CaseVersionConflictError`, and the idempotency and in-progress labels have
 their own classes. Since contract 12.3.0 the backend labels every terminal-case
 `409`, and its CI fails on any unlabelled, unclassified one. So an unlabelled or
 unrecognised `409` is **not** read as a closed case: it falls through to the
@@ -545,8 +546,18 @@ can never be kept, since the resend fails identically forever. This is the same
 rule that hoists the dead-credential and workspace-unlinked messages — and, since
 the thread is tombstoned rather than forgotten, the missing case now sits up
 there too: the resend the drain notice invites would only reach the same
-"couldn't find it" reply a minute later. The version conflict, being transient,
+"couldn't find it" reply a minute later. An archived case is there too: a
+restart does not bring it back. The version conflict, being transient,
 stays below the drain notice, where "resend in a minute" is exactly right.
+
+**Asking for the mention.** In a channel, a plain reply is ignored while its
+thread has no case (opening it failed, or was never tried). A reply there that
+invites a resend (the `429`, the drain notice, a case that could not be opened)
+therefore ends with "@mention me when you do." `run_turn_and_post` adds it where
+it posts the failure of a turn, and the `app_mention` handler adds it to its reply
+to a file that could not be read, which is sent before any turn. It is never added
+in a thread with a case, in a 1:1 or in the side panel: a plain message is
+answered there.
 
 ### 6.4a Tombstones — why an unlinked thread is not a forgotten one
 
@@ -654,6 +665,9 @@ all — while `is_unlinked` preserves the memory:
    Persist `(team_id, channel_id, thread_ts) → case_id` (+ last-activity for the
    lifecycle job, §6.2) in our `thread→case` store; that local map is the source
    of truth for "which case is this thread."
+   When this call fails (a timeout, a transport error, any 5xx, or an answer that
+   cannot be used), no turn is sent. The reply says that the message was not added and to send it again, and
+   quotes nothing of the API; the next summons creates the case.
    > **Do not pass the Slack `thread_ts` as `session_id`.** `create_case`
    > *validates* `session_id` against FaultMaven's session service
    > (`routes.py:647`) and rejects anything that isn't a live FaultMaven session.
@@ -718,7 +732,7 @@ all — while `is_unlinked` preserves the memory:
    uncoded 5xx or a 429 keeps the loop going (the backend is overloaded,
    restarting or without its database, which says nothing about the turn). Only answers about the turn itself end it with their own meaning —
    `409 IDEMPOTENCY_KEY_REUSE`, `409 IDEMPOTENCY_REPLAY_UNAVAILABLE`, a terminal
-   case, a case being deleted, a 404 `CASE_NOT_FOUND`, a second version conflict, a 401; any other refusal while
+   case, a case being deleted, an archived case, a 404 `CASE_NOT_FOUND`, a second version conflict, a 401; any other refusal while
    recovering is reported as the unknown outcome it is. The loop is bounded by
    the recovery bound (3 attempts' worth, `FAULTMAVEN_TURN_RECOVERY_SECONDS` to
    pin; a policy bound) and ends at shutdown. The attempt timeout is the API's

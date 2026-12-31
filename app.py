@@ -391,6 +391,7 @@ def build_app() -> tuple[App, CaseStore, FaultMavenClient, Settings, OAuthStores
         store,
         stores.workspace_credentials if stores else None,
         requester_key=settings.requester_key,
+        dashboard_url=settings.faultmaven_dashboard_url,
     )
 
     # Returned rather than attached to the Bolt app: the callback route needs

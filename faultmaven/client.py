@@ -168,6 +168,10 @@ _CASE_TERMINAL_CODE = "CASE_TERMINAL"
 # 14.14.0, faultmaven#2096). No ``Retry-After``: the case is gone once the
 # delete succeeds.
 _CASE_DELETE_IN_PROGRESS_CODE = "CASE_DELETE_IN_PROGRESS"
+# 409: the case is archived and read-only for good (contract 19.9.0,
+# faultmaven#3576). 503: it is being archived, and nothing ran (19.12.0).
+_CASE_ARCHIVED_CODE = "CASE_ARCHIVED"
+_CASE_ARCHIVE_IN_PROGRESS_CODE = "CASE_ARCHIVE_IN_PROGRESS"
 # The case's own 404 (contract 15.0.0, faultmaven#2806): absent, deleted or
 # unreadable. Only it means the case is gone; a 404 for anything else (inside
 # the case, or a proxy's) is unlabelled, and must not unlink a live thread.
@@ -354,8 +358,8 @@ class FaultMavenRateLimitError(FaultMavenAPIError):
     every 429 the protection middleware sends, including the ones whose body is
     not JSON at all. The body's ``retry_after`` mirrors it and is the fallback.
 
-    The distinction is not cosmetic. The per-session read and write buckets have
-    very different windows — a write bucket refuses for ~60s, the hourly buckets
+    The distinction is not cosmetic. The per-account limits have
+    very different windows — a per-minute one refuses for ~60s, an hourly one
     for up to an hour — so a fixed "try again in a minute" would be a false
     promise on exactly the refusal a user is most likely to hit twice.
     """
@@ -419,6 +423,27 @@ class CaseDeleteInProgressError(FaultMavenAPIError):
     a drain, a "resend in a minute" for a case about to be gone. The thread is
     not unlinked: the delete can still fail and keep the case.
     """
+
+
+class CaseArchivedError(FaultMavenAPIError):
+    """The case is archived and refused this turn (409 ``CASE_ARCHIVED``).
+
+    Nothing ran, and no retry succeeds. ``case_id`` names the case whose record
+    the thread is pointed to. The thread is not unlinked: an operator can undo
+    the archiving, and the thread then goes on with the same case.
+    """
+
+    def __init__(self, message: str, *, case_id: str, detail: str = "") -> None:
+        super().__init__(
+            message, status_code=409, detail=detail, code=_CASE_ARCHIVED_CODE
+        )
+        self.case_id = case_id
+
+
+class CaseArchiveInProgressError(FaultMavenAPIError):
+    """The case is being archived and refused this turn (503
+    ``CASE_ARCHIVE_IN_PROGRESS``). Nothing ran and nothing was saved; a later
+    message goes on, or finds the case archived."""
 
 
 class CaseVersionConflictError(FaultMavenAPIError):
@@ -805,7 +830,7 @@ def _unknown_outcome(message: str, cause: BaseException) -> FaultMavenTimeoutErr
 #: While a turn is being recovered, the answers that settle it. Each says
 #: something about the turn itself — it is this one (a reused key), it
 #: committed (an unreplayable receipt), the case refuses it (terminal, gone,
-#: being deleted), or nothing of it committed (a second version conflict) — or
+#: being deleted, archived), or nothing of it committed (a second version conflict) — or
 #: that no attempt can be made at all (a refused credential, raised before this
 #: is consulted). A delete's refusal settles it because a committed turn's key
 #: is replayed before the case's lease is taken, and a running attempt holds
@@ -816,11 +841,14 @@ def _unknown_outcome(message: str, cause: BaseException) -> FaultMavenTimeoutErr
 #: the lease TTL loses its lease, and a member lost from Redis is missing until
 #: the holder's next successful renewal (10 s). Under any of them the refusal
 #: of a re-send is reported as definitive although attempt 1 may still commit.
+#: An archived case answers ahead of the replay, but it had no user turn for 90
+#: days, so no attempt being recovered can have committed to it.
 _DEFINITIVE_WHILE_RECOVERING = (
     IdempotencyKeyReuseError,
     IdempotencyReplayUnavailableError,
     CaseTerminalError,
     CaseDeleteInProgressError,
+    CaseArchivedError,
     CaseNotFoundError,
     CaseVersionConflictError,
 )
@@ -949,8 +977,7 @@ REQUESTER_HEADER = "X-FaultMaven-Requester"
 #: sent as the ``query_source`` form field: ``typed`` by the user, ``chosen``
 #: from a button the engine offered, or ``generated`` by this agent. Core
 #: searches only a typed query for system output to offer back as data; absent
-#: means typed. Sent without moving the contract pin: a core older than 15.18.0
-#: ignores the unknown form field.
+#: means typed. A core older than 15.18.0 ignores the unknown form field.
 QUERY_SOURCES = frozenset({"typed", "chosen", "generated"})
 
 
@@ -2883,7 +2910,7 @@ class FaultMavenClient:
                         wait, backoff = backoff, _next_backoff(backoff)
                     elif retry_after >= deadline - self._clock():
                         try:
-                            self._raise_turn_error(resp, polled=polled)
+                            self._raise_turn_error(resp, case_id, polled=polled)
                         except TurnCapExceededError as cap:
                             raise FaultMavenTimeoutError(
                                 str(pending), turn_cap=cap
@@ -2932,7 +2959,7 @@ class FaultMavenClient:
                     wait, backoff = _resend_wait(self._retry_after(resp), backoff)
                 else:
                     try:
-                        self._raise_turn_error(resp, polled=polled)
+                        self._raise_turn_error(resp, case_id, polled=polled)
                     except FaultMavenError as error:
                         if not maybe_committed or _is_definitive(error):
                             raise
@@ -3033,7 +3060,9 @@ class FaultMavenClient:
             )
         return resp, False
 
-    def _raise_turn_error(self, resp: httpx.Response, *, polled: bool) -> None:
+    def _raise_turn_error(
+        self, resp: httpx.Response, case_id: str, *, polled: bool
+    ) -> None:
         """Map a final non-2xx turn response onto the typed exceptions. Always
         raises."""
 
@@ -3062,6 +3091,10 @@ class FaultMavenClient:
                     retry_after=exc.retry_after,
                     code=exc.code,
                 ) from exc
+            if exc.status_code == 503 and exc.code == _CASE_ARCHIVE_IN_PROGRESS_CODE:
+                raise CaseArchiveInProgressError(
+                    str(exc), status_code=503, detail=exc.detail, code=exc.code
+                ) from exc
             if exc.status_code == 409:
                 # Several unrelated conflicts share this status, and they need
                 # different advice. The labelled ones are matched by label, and
@@ -3078,6 +3111,10 @@ class FaultMavenClient:
                 # Matching the prose of ``detail`` for "closed" instead would
                 # break on any rewording of a message we don't own.
                 error_code = resp.headers.get("x-error-code")
+                if error_code == _CASE_ARCHIVED_CODE:
+                    raise CaseArchivedError(
+                        str(exc), case_id=case_id, detail=exc.detail
+                    ) from exc
                 # The labels are authoritative wherever they appear, so they are
                 # honored on the polled path too — an async turn that hits an
                 # OCC conflict mid-execution must still be re-sendable.
