@@ -2,8 +2,10 @@
 (FaultMaven/faultmaven#3576, contract 19.9.0 and 19.12.0), and a message whose
 case could not be opened with that it was not added.
 
-Each test drives the registered handlers through the real pipeline and the real
-client; only Slack and the API's answers are stand-ins.
+The tests that use the ``thread`` fixture drive the registered handlers through
+the real pipeline and the real client; only Slack and the API's answers are
+stand-ins. The other three build the app, or call ``run_turn`` or
+``turn_error_text`` directly.
 """
 
 from __future__ import annotations
@@ -218,7 +220,7 @@ def test_the_dashboard_address_alone_gives_the_link_and_no_binding(
 # -- the thread's case could not be opened ------------------------------------
 _NOT_OPENED = (
     ":warning: FaultMaven couldn't open an investigation, so your message was not added. "
-    "Please send it again."
+    "Please send it again"
 )
 
 
@@ -239,8 +241,9 @@ def _refused_connection(request: httpx.Request) -> httpx.Response:
         httpx.Response(500, json={"detail": "Failed to create case"}),
         _read_timeout,
         _refused_connection,
+        httpx.Response(200, text="<html>a proxy's page</html>"),
     ],
-    ids=["coded-503", "uncoded-502", "500", "timeout", "connection"],
+    ids=["coded-503", "uncoded-502", "500", "timeout", "connection", "unusable-200"],
 )
 def test_a_message_whose_case_could_not_be_opened_was_not_added(
     thread, failure, surface, channel
@@ -249,7 +252,8 @@ def test_a_message_whose_case_could_not_be_opened_was_not_added(
     t = thread(channel, failure, opened, _ok(), opened=False)
 
     t.send(surface, 1)
-    assert t.slack.texts[-1] == _NOT_OPENED
+    asked = "." if channel == "D1" else " and @mention me."
+    assert t.slack.texts[-1] == _NOT_OPENED + asked
     assert [r.url.path for r in t.backend.requests] == ["/api/v1/cases"]  # no turn sent
     assert t.case() is None
 
@@ -259,6 +263,22 @@ def test_a_message_whose_case_could_not_be_opened_was_not_added(
     ]
     assert any("the disk filled at 02:14" in text for text in t.slack.texts)
     assert t.case() == "case_2"
+
+
+def test_in_a_channel_the_words_ask_for_the_message_that_is_answered(thread):
+    """The thread has no case yet, so a reply without a mention is ignored."""
+
+    opened = httpx.Response(201, json={"case_id": "case_2"})
+    t = thread("C1", httpx.Response(502, text="bad gateway"), opened, _ok(), opened=False)
+
+    t.send("mention", 1)
+    asked = t.slack.texts[-1]
+    t.send("reply", 2)
+    assert t.slack.texts[-1] == asked and len(t.backend.requests) == 1  # ignored
+
+    assert asked.endswith("Please send it again and @mention me.")
+    t.send("mention", 3)
+    assert any("the disk filled at 02:14" in text for text in t.slack.texts)
 
 
 @pytest.mark.parametrize(

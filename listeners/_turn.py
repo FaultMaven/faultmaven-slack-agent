@@ -86,7 +86,7 @@ TURN_ERROR_TEXT = (
 # case rather than at a re-send: a re-send is a NEW message with a new key, so
 # it would run the turn a second time against state the user never saw. Worded
 # so that it never asserts a commit that didn't happen. A timeout while the case
-# was being opened is not one of these: see CASE_NOT_OPENED_TEXT.
+# was being opened is not one of these: see case_not_opened_text.
 TURN_TIMEOUT_TEXT = (
     ":hourglass: I stopped waiting on the backend — that turn may still have "
     "gone through. Check the case before sending it again: a re-send runs as a "
@@ -244,12 +244,23 @@ CASE_ARCHIVING_TEXT = (
     "This investigation is being archived, so I didn't add your message. "
     "Nothing was saved. Write here again in a minute."
 )
-# Opening the thread's case failed, so the message was never sent. Whether the
-# case was opened is not known, and does not matter: at worst it is empty.
-CASE_NOT_OPENED_TEXT = (
-    ":warning: FaultMaven couldn't open an investigation, so your message was "
-    "not added. Please send it again."
-)
+
+
+def case_not_opened_text(channel_id: str) -> str:
+    """The reply when the thread's case could not be opened (:class:`CaseNotOpenedError`).
+
+    The message was never sent. Whether the case was opened is not known, and
+    does not matter: at worst it is empty. The thread still has no case, so in a
+    channel a plain reply is ignored, and the words ask for an ``@mention``.
+    """
+
+    again = "Please send it again" + ("." if is_dm_channel(channel_id) else " and @mention me.")
+    return (
+        ":warning: FaultMaven couldn't open an investigation, so your message was "
+        f"not added. {again}"
+    )
+
+
 # The turn did NOT commit (another writer advanced the case first), so this is
 # the one 409 where re-sending is the right advice. Kept distinct from
 # CASE_CLOSED_TEXT: telling someone their live case is closed would be wrong,
@@ -392,10 +403,11 @@ class CaseNotOpenedError(FaultMavenError):
 def turn_error_text(exc: Exception, channel_id: str = "") -> str:
     """The user-facing message for a failed turn, by failure class.
 
-    ``channel_id`` only picks the wording of the "start over" hint in the
-    case-not-found and archived branches (see :func:`case_gone_text`,
-    :func:`case_archived_text`); every other branch reads the same on every
-    surface.
+    ``channel_id`` only picks how the user is told to go on in the
+    case-not-found, archived and case-not-opened branches (see
+    :func:`case_gone_text`, :func:`case_archived_text`,
+    :func:`case_not_opened_text`); every other branch reads the same on every
+    surface. Without it they read as in a channel.
 
     One generic "try again" for everything actively misleads: a 4xx reproduces
     identically on retry, and a timeout's turn may have committed — only
@@ -477,9 +489,9 @@ def turn_error_text(exc: Exception, channel_id: str = "") -> str:
         )
     if _shutting_down.is_set():
         return RESTARTING_TEXT
-    # Below the override, whose "resend it in a minute" is as true of it.
+    # Below the override: no turn was sent, so sending it after the restart is safe.
     if isinstance(exc, CaseNotOpenedError):
-        return CASE_NOT_OPENED_TEXT
+        return case_not_opened_text(channel_id)
     # Transient — the turn never committed — so this one stays BELOW the
     # shutdown override, where "resend in a minute" is exactly right. It sits
     # above the generic 4xx branch, whose "re-sending the same input won't help"

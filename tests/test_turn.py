@@ -152,6 +152,17 @@ def test_coded_5xx_shows_the_apps_answer_and_advises_retry():
     assert retry_may_help(exc) is True
 
 
+def test_an_unknown_coded_503_of_a_turn_was_not_saved_either():
+    """Every 503 of a turn committed nothing (contract 19.13.0), so the words
+    do not depend on a list of known codes."""
+
+    exc = FaultMavenAPIError("x", status_code=503, detail="Try later.", code="A_NEW_CODE")
+    assert turn_error_text(exc) == (
+        ":warning: FaultMaven couldn't complete that turn: _Try later._ "
+        "Nothing was saved, so please try again."
+    )
+
+
 def test_a_coded_500_is_never_told_nothing_was_saved():
     """#143: a 500 that may have committed (``TURN_OUTCOME_UNKNOWN`` or
     uncoded, contract 15.1.0) arrives from ``submit_turn`` as the unknown
