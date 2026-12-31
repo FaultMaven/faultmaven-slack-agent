@@ -111,7 +111,9 @@ class AuthSessionCreateRequest(BaseModel):
         title="Client Id",
     )
     metadata: dict[str, Any] | None = Field(None, title="Metadata")
-    session_type: constr(min_length=1) | None = Field("troubleshooting", title="Session Type")
+    session_type: constr(min_length=1, max_length=64) | None = Field(
+        "troubleshooting", title="Session Type"
+    )
     timeout_minutes: int | None = Field(
         None,
         description="Ignored. Every session lapses SESSION_TIMEOUT_MINUTES after its last write (the server's setting); the response's timeout_minutes and expires_at report it.",
@@ -138,7 +140,7 @@ class AuthorizationApprovalRequest(BaseModel):
     approved: bool = Field(
         ..., description="True if user approved, False if denied", title="Approved"
     )
-    client_id: str = Field(..., description="OAuth client ID", title="Client Id")
+    client_id: constr(max_length=255) = Field(..., description="OAuth client ID", title="Client Id")
     code_challenge: str = Field(..., description="PKCE code challenge", title="Code Challenge")
     code_challenge_method: CodeChallengeMethod | None = Field(
         "S256", title="Code Challenge Method", validate_default=True
@@ -229,6 +231,12 @@ class BodyShareCaseWithTeamApiV1CasesCaseIdTeamSharesPost(BaseModel):
     team_id: str = Field(..., description="Team ID to share the case with", title="Team Id")
 
 
+class QuerySource(Enum):
+    typed = "typed"
+    chosen = "chosen"
+    generated = "generated"
+
+
 class BodySubmitTurnApiV1CasesCaseIdTurnsPost(BaseModel):
     files: list[str] | None = Field(
         [],
@@ -242,6 +250,11 @@ class BodySubmitTurnApiV1CasesCaseIdTurnsPost(BaseModel):
     observed_at: str | None = Field(None, title="Observed At")
     pasted_content: str | None = Field(None, title="Pasted Content")
     query: str | None = Field(None, title="Query")
+    query_source: QuerySource | None = Field(
+        "typed",
+        description="Who wrote `query`: `typed` (the user typed it into the message box), `chosen` (the user chose it: a chip or a status change) or `generated` (the client wrote it). Only typed text is searched for system output to offer back as data. Absent or empty, it is `typed`.",
+        title="Query Source",
+    )
     source_url: str | None = Field(None, title="Source Url")
 
 
@@ -295,6 +308,10 @@ class CaseAccess(Enum):
     write = "write"
 
 
+class CaseArchive(BaseModel):
+    archived_at: AwareDatetime = Field(..., title="Archived At")
+
+
 class CaseCreateRequest(BaseModel):
     description: constr(max_length=2000) | None = Field(
         "", description="Initial problem description", title="Description"
@@ -333,6 +350,15 @@ class CaseDriverUpdateRequest(BaseModel):
     )
 
 
+class CaseRecord(BaseModel):
+    archived_at: AwareDatetime = Field(..., title="Archived At")
+    text: str = Field(
+        ...,
+        description="The case as a person reads it: title, description, state, conversation, file names, evidence summaries, hypotheses, proposed solutions and reports. Plain text: never render it as Markdown or HTML. It can hold control characters.",
+        title="Text",
+    )
+
+
 class Format(Enum):
     markdown = "markdown"
     html = "html"
@@ -351,10 +377,12 @@ class State(Enum):
 
 
 class CaseUpdateRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     description: constr(max_length=2000) | None = Field(
         None, description="Updated description", title="Description"
     )
-    state: CaseState | None = Field(None, description="Updated state (admin only)")
     title: constr(max_length=200) | None = Field(None, description="Updated title", title="Title")
 
 
@@ -373,6 +401,91 @@ class ClosureReason(Enum):
     mitigation_sufficient = "mitigation_sufficient"
     closed_restatement_held = "closed_restatement_held"
     closed_insufficient_evidence = "closed_insufficient_evidence"
+
+
+class CgroupSource(Enum):
+    cgroup_v2 = "cgroup_v2"
+    cgroup_v1 = "cgroup_v1"
+    absent = "absent"
+    unreadable = "unreadable"
+    invalid = "invalid"
+
+
+class UnboundedTerm(Enum):
+    api = "api"
+    supervisor = "supervisor"
+    encode_buffers = "encode_buffers"
+    held_answers = "held_answers"
+
+
+class ContainerMemoryStatus(BaseModel):
+    buffers_bytes: int = Field(
+        ...,
+        description="serving_processes x each pool's slots x its job's buffers, U the upload limit; an answer counts its output limit times the most the process holds of it per byte, reading and parsing it: preparation, 13 x its output limit; Tier 1, 2 x 3U in and 12 x its output limit; the gate, 2 x two texts at the draft bound (4 bytes a character) in and 9 x its output limit (the text verify publishes included: it is refused over the draft bound before the gate call, #3155); a token count, 2U in and 7 x its 1 MiB output limit; a regex search, 2 x 3U in and 7 x its output limit at a file of U MB; the query worker, one query in (192 KiB) and 4 x its 64 KiB output limit.",
+        title="Buffers Bytes",
+    )
+    cgroup_source: CgroupSource = Field(
+        ...,
+        description="Where the limit was read: 'absent' when neither version's limit file exists; 'unreadable' or 'invalid' when it could not be read or held neither a non-negative integer nor 'max' (v2's no limit, reported as cgroup_v2).",
+        title="Cgroup Source",
+    )
+    encode_bytes: int = Field(
+        ...,
+        description="An encode's RLIMIT_AS, once per container under the host lock.",
+        title="Encode Bytes",
+    )
+    encode_without_host_lock_bytes: int = Field(
+        ...,
+        description="serving_processes x the encode's RLIMIT_AS, the term when no process holds the host lock (knowledge_indexing.host_lock_available).",
+        title="Encode Without Host Lock Bytes",
+    )
+    headroom_bytes: int | None = Field(
+        ...,
+        description="memory_max_bytes - job_caps_bytes, negative when over: what the limit leaves for unbounded_terms, to compare with their measured resident use. Assumes the host lock holds, as job_caps_bytes does. Null with no limit known.",
+        title="Headroom Bytes",
+    )
+    job_caps_bytes: int = Field(
+        ...,
+        description="pools_bytes + buffers_bytes + encode_bytes + query_bytes; unbounded_terms are outside it. Assumes the host lock holds: without it the encode term is encode_without_host_lock_bytes (knowledge_indexing.host_lock_available).",
+        title="Job Caps Bytes",
+    )
+    job_caps_exceed_limit: bool | None = Field(
+        ...,
+        description="True: the jobs' caps alone exceed the limit. False: they alone fit, which says nothing of unbounded_terms, and assumes the host lock holds, as job_caps_bytes does. Null: no limit known.",
+        title="Job Caps Exceed Limit",
+    )
+    memory_max_bytes: int | None = Field(
+        ...,
+        description="memory.max (v1: memory.limit_in_bytes). Null under cgroup_v2 or cgroup_v1: no limit at this cgroup; under any other source: unknown.",
+        title="Memory Max Bytes",
+    )
+    oom_group: bool | None = Field(
+        ...,
+        description="memory.oom.group: true when one OOM kills the whole container, the API included. Null whenever cgroup_source is not cgroup_v2 (cgroup_v1 has no grouping; otherwise the limit was not read), and when memory.oom.group cannot be read or holds neither 0 nor 1.",
+        title="Oom Group",
+    )
+    pools_bytes: int = Field(
+        ...,
+        description="serving_processes x each pool's slots x its RLIMIT_AS: document preparation, Evidence Tier 1, the runbook gate, the KB token counts, the regex searches (at a file of U MB).",
+        title="Pools Bytes",
+    )
+    query_bytes: int = Field(
+        ...,
+        description="serving_processes x the query worker's RLIMIT_AS: each serving process embeds its queries in one long-lived worker.",
+        title="Query Bytes",
+    )
+    serving_processes: int = Field(
+        ..., description="WORKERS, or 1 under RELOAD.", title="Serving Processes"
+    )
+    tier1_slots: int = Field(
+        ..., description="Evidence Tier 1's slots in force.", title="Tier1 Slots"
+    )
+    unbounded_terms: list[UnboundedTerm] = Field(
+        ...,
+        description="Terms no constant bounds: 'api', each serving process's resident memory; 'supervisor', uvicorn's, above one serving process or under RELOAD; 'encode_buffers', an encode's texts in and output; 'held_answers', what each request keeps of a worker's answer once its slot is free, bounded by the requests at once, not the slots.",
+        title="Unbounded Terms",
+    )
+    upload_limit_mb: int = Field(..., description="MAX_UPLOAD_SIZE_MB.", title="Upload Limit Mb")
 
 
 class DatabaseTimeoutsStatus(BaseModel):
@@ -400,6 +513,68 @@ class DatabaseTimeoutsStatus(BaseModel):
         ...,
         description="The server's statement_timeout, set per transaction: the command timeout less DATABASE_STATEMENT_TIMEOUT_MARGIN_SECONDS, so a slow server cancels its own statement before the client gives up.",
         title="Statement Timeout Seconds",
+    )
+
+
+class Adapter(Enum):
+    database = "database"
+    object_store = "object_store"
+
+
+class CountUnavailable(Enum):
+    function_missing = "function_missing"
+    not_granted = "not_granted"
+    query_failed = "query_failed"
+
+
+class LastWriteOutcome(Enum):
+    written = "written"
+    unconfirmed = "unconfirmed"
+
+
+class DeletionRecordsStatus(BaseModel):
+    adapter: Adapter | None = Field(
+        ...,
+        description="Where the records are written. Null when no store was built.",
+        title="Adapter",
+    )
+    cases_marked_over_an_hour: int | None = Field(
+        ...,
+        description="Cases marked as being deleted over an hour ago, in every enterprise. Null, never 0, when they could not be counted.",
+        title="Cases Marked Over An Hour",
+    )
+    count_unavailable: CountUnavailable | None = Field(
+        ...,
+        description="Why those two counts are null: the database is not migrated, its role for the API may not execute deletion_marks_older_than, or another failure, named in the server log.",
+        title="Count Unavailable",
+    )
+    documents_marked_over_an_hour: int | None = Field(
+        ..., description="The same for knowledge documents.", title="Documents Marked Over An Hour"
+    )
+    enterprises_marked_over_a_day: int | None = Field(
+        ...,
+        description="Tenants whose erasure began over a day ago and has not ended. Null, never 0, when they could not be counted.",
+        title="Enterprises Marked Over A Day",
+    )
+    last_write_at: AwareDatetime | None = Field(
+        ...,
+        description="This process's last write in its own transaction. Null: none yet.",
+        title="Last Write At",
+    )
+    last_write_outcome: LastWriteOutcome | None = Field(
+        ...,
+        description="'unconfirmed': the store did not confirm that write.",
+        title="Last Write Outcome",
+    )
+    replay_skipped_reason: str | None = Field(
+        ...,
+        description="The operator's reason for it, null with it.",
+        title="Replay Skipped Reason",
+    )
+    replay_skipped_until: AwareDatetime | None = Field(
+        ...,
+        description="Until then a start does not wait for the completed deletes to be replayed (DELETION_REPLAY_SKIP_UNTIL). Null: no such order is in force.",
+        title="Replay Skipped Until",
     )
 
 
@@ -431,9 +606,7 @@ class DevLoginRequest(BaseModel):
         title="Display Name",
     )
     email: str | None = Field(
-        None,
-        description="Optional email address (will auto-generate if not provided)",
-        title="Email",
+        None, description="Optional email (else the username, or one made from it)", title="Email"
     )
     username: constr(min_length=3, max_length=50) = Field(
         ..., description="Username or email address (3-50 chars)", title="Username"
@@ -616,22 +789,22 @@ class KnowledgeBaseDocument(BaseModel):
 class KnowledgeIndexingStatus(BaseModel):
     encoding_for_seconds: float | None = Field(
         ...,
-        description="How long this process's running KB indexing encode has run; null when none runs.",
+        description="How long this process's running encode, KB or evidence, has run; null when none runs.",
         title="Encoding For Seconds",
     )
     host_lock_available: bool = Field(
         ...,
-        description="False while this process's latest attempt to open or lock the host lock file failed: its KB encodes then run without serialising against the other worker processes of the container.",
+        description="False while this process's latest attempt to open or lock the host lock file failed: its encodes, KB or evidence, then run without serialising against the other worker processes of the container.",
         title="Host Lock Available",
     )
     queued: int = Field(
         ...,
-        description="KB indexing encodes held in this process: the running one and the ones waiting their turn.",
+        description="This process's encodes, KB and evidence: the running one and the ones waiting their turn.",
         title="Queued",
     )
     waiting_for_host_lock: bool = Field(
         ...,
-        description="True while this process's indexing slot is blocked on the host lock, behind another worker process's encode.",
+        description="True while this process's encode order is blocked on the host lock, behind another worker process's encode.",
         title="Waiting For Host Lock",
     )
     window_seconds: int = Field(
@@ -647,28 +820,16 @@ class KnowledgeScope(Enum):
     personal = "personal"
 
 
-class LLMConfigUpdateRequest(BaseModel):
-    api_key: str | None = Field(
-        None, description="New API key value for the specified provider", title="Api Key"
-    )
-    fallback_chain: list[str] | None = Field(
-        None, description="New fallback chain order", title="Fallback Chain"
-    )
-    model: str | None = Field(
-        None,
-        description="Model to use for the specified provider (requires provider_name)",
-        title="Model",
-    )
-    primary_provider: str | None = Field(
-        None, description="New primary provider name", title="Primary Provider"
-    )
-    provider_name: str | None = Field(
-        None, description="Provider to update API key or model for", title="Provider Name"
-    )
-
-
 class LLMConfigUpdateResponse(BaseModel):
+    applied: bool = Field(
+        ...,
+        description="This replica serves the stored configuration. False: stored, but its reload refused it; the message says why",
+        title="Applied",
+    )
     message: str = Field(..., title="Message")
+    reset_keys: list[str] | None = Field(
+        None, description="Stored keys that were removed", title="Reset Keys"
+    )
     timestamp: AwareDatetime = Field(..., title="Timestamp")
     updated_keys: list[str] = Field(
         ..., description="Config keys that were updated", title="Updated Keys"
@@ -713,6 +874,11 @@ class LLMProviderDetail(BaseModel):
     connected: bool = Field(
         ..., description="Provider responded to last health check", title="Connected"
     )
+    default_model: str | None = Field(
+        None,
+        description="The model a role on this provider runs with none set",
+        title="Default Model",
+    )
     display_name: str = Field(..., title="Display Name")
     enabled: bool = Field(
         ..., description="Provider is initialized and in the fallback chain", title="Enabled"
@@ -726,6 +892,16 @@ class LLMProviderDetail(BaseModel):
     )
     models: list[str] | None = Field(None, title="Models")
     name: str = Field(..., title="Name")
+    open_catalogue: bool | None = Field(
+        False,
+        description="Any model name may be set for this provider, not only available_models (the model spec file, #3436)",
+        title="Open Catalogue",
+    )
+    role_defaults: dict[str, str] | None = Field(
+        None,
+        description="Per role, the model a role on this provider runs with none set, where it differs from default_model",
+        title="Role Defaults",
+    )
     selected_model: str | None = Field(
         None, description="Currently active model for this provider", title="Selected Model"
     )
@@ -741,6 +917,22 @@ class LLMProviderDetail(BaseModel):
     )
 
 
+class LLMRolePairUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    model: str | None = Field(
+        None,
+        description="Store <role>_model. An empty string stores it blank: the provider's default for the role.",
+        title="Model",
+    )
+    provider: str | None = Field(
+        None,
+        description="Store <role>_provider. An empty string stores it blank: the role follows chat, outranking the environment (refused for chat). Given without a model, the role's stored model is stored blank too.",
+        title="Provider",
+    )
+
+
 class LLMRoleRouting(BaseModel):
     model: str = Field(
         ...,
@@ -749,12 +941,17 @@ class LLMRoleRouting(BaseModel):
     )
     model_key: str = Field(
         ...,
-        description="Environment key carrying the model decision, e.g. GEMINI_CLASSIFIER_MODEL or GEMINI_MODEL; empty when unset. A per-task key does not move when the provider's model is changed",
+        description="Environment key carrying the model decision, e.g. CLASSIFIER_MODEL or CHAT_MODEL; empty when no variable names it (model_source spec-default)",
         title="Model Key",
+    )
+    model_listed: bool | None = Field(
+        ...,
+        description="The model is in its provider's list in the model spec file. False: not listed on a closed catalogue. Null: no model, or an open catalogue (azure, openrouter, local) that does not list it, so nothing was checked",
+        title="Model Listed",
     )
     model_source: str = Field(
         ...,
-        description="Where the model came from: 'env-default', 'admin-override', or 'unset' (no model configured for this provider)",
+        description="Where the model came from: 'env-default' (a variable names it), 'admin-override', or 'spec-default' (no variable names it: the model spec file's default, or none for a provider without one)",
         title="Model Source",
     )
     provider: str = Field(
@@ -762,7 +959,7 @@ class LLMRoleRouting(BaseModel):
     )
     provider_initialized: bool = Field(
         ...,
-        description="The named provider was built by the registry. False means its credential is missing, the routing is inert, and this role's calls fall back to fallback_chain",
+        description="The named provider was built by the registry. False means its credential or configuration is missing: a sending role's calls are refused, never sent to another provider, and startup refuses it",
         title="Provider Initialized",
     )
     provider_key: str = Field(
@@ -777,7 +974,7 @@ class LLMRoleRouting(BaseModel):
     )
     role: str = Field(
         ...,
-        description="Capability role: chat, multimodal, synthesis, classifier, code, da, knowledge, structured_output",
+        description="Capability role: chat, classifier, synthesis, knowledge, da, structured_output",
         title="Role",
     )
 
@@ -920,7 +1117,7 @@ class LinkCaseResponse(BaseModel):
 class LogoutResponse(BaseModel):
     all_sessions_ended: bool | None = Field(
         False,
-        description="Whether every session for this account was ended, not just this one. A deliberate sign-out is account-scoped: the dashboard and the browser extension hold independent token chains, so ending only the presented one leaves the other signed in as the previous user. False means the account-wide revocation did not take and other clients may still be active — the caller should say so rather than report a clean sign-out.",
+        description="Whether every session for this account was ended, not just this one. A deliberate sign-out is account-scoped: the dashboard and the browser extension hold independent token chains, so ending only the presented one leaves the other signed in as the previous user. False means the account-wide revocation did not complete, which may leave a watermark in force that refuses every token issued up to it, and other clients may still be active — the caller should say so rather than report a clean sign-out.",
         title="All Sessions Ended",
     )
     message: str | None = Field(
@@ -949,7 +1146,7 @@ class MessageRetrievalDebugInfo(BaseModel):
     )
     storage_errors: list[str] | None = Field(
         None,
-        description="One entry per failure, as a fixed code and the exception's class name (`CODE: ExceptionClass`, e.g. `MESSAGE_PARSE_FAILED: ValueError`). Codes: `STORAGE_READ_FAILED` (the page could not be read or loaded: a storage error, or a stored row that could not be loaded), `MESSAGE_PARSE_FAILED` (a loaded message could not be converted to the response format). The exception's text is in the server log.",
+        description="One entry per failure, as a fixed code and the exception's class name (`CODE: ExceptionClass`, e.g. `MESSAGE_PARSE_FAILED: ValueError`). Code: `MESSAGE_PARSE_FAILED` (a stored row that could not be loaded or converted to the response format; it is skipped). A read that fails as a whole answers an error status, not an entry here. The exception's text is in the server log.",
         title="Storage Errors",
     )
 
@@ -1110,6 +1307,25 @@ class ProgressTransparencyInfo(BaseModel):
     )
 
 
+class PromptBudgetStatus(BaseModel):
+    configured_target_tokens: int = Field(
+        ..., description="PROMPT_TARGET_TOKENS, as configured.", title="Configured Target Tokens"
+    )
+    hard_ceiling_tokens: int | None = Field(
+        ...,
+        description="The model's context window less its response reserve, the most a prompt may hold. Null when the window is unknown: no hard ceiling is enforced on a turn's first build, and the provider's context-length retry is the net.",
+        title="Hard Ceiling Tokens",
+    )
+    target_tokens: int = Field(
+        ...,
+        description="The target in effect: the configured one, clamped to the hard ceiling when the model's window is known.",
+        title="Target Tokens",
+    )
+    window_known: bool = Field(
+        ..., description="Whether the model's context window is known.", title="Window Known"
+    )
+
+
 class RelatedHypothesis(BaseModel):
     hypothesis_id: str = Field(..., title="Hypothesis Id")
     stance: str = Field(..., description="SUPPORTS | REFUTES | NEUTRAL", title="Stance")
@@ -1118,14 +1334,16 @@ class RelatedHypothesis(BaseModel):
 
 class ReportAvailability(BaseModel):
     reason: constr(max_length=500) | None = Field(
-        None, description="Reason for status (e.g., why recommended)", title="Reason"
+        None,
+        description="A summary report: how it was generated, or why it was skipped. A runbook: its title",
+        title="Reason",
     )
     report_type: constr(max_length=100) = Field(
         ..., description="Type: resolution_summary | closure_summary | runbook", title="Report Type"
     )
     status: constr(max_length=50) = Field(
         ...,
-        description="Status: available | recommended | in_progress | not_applicable",
+        description="A summary report: auto_generated | skipped. A runbook: available (published) | draft",
         title="Status",
     )
 
@@ -1179,19 +1397,23 @@ class ResolutionSummary(BaseModel):
         ..., description="Total evidence items collected", title="Evidence Collected"
     )
     hypotheses_tested: conint(ge=0) = Field(
-        ..., description="Number of hypotheses tested", title="Hypotheses Tested"
+        ...,
+        description="Every hypothesis except one RETIRED with no evidence linked and no chain",
+        title="Hypotheses Tested",
     )
     key_insights: list[str] | None = Field(
-        None, description="Key learnings from this investigation", title="Key Insights"
+        None,
+        description="Up to five of the concluded cause's contributing factors (its co-necessary conditions); empty without a conclusion",
+        title="Key Insights",
     )
     milestones_completed: conint(ge=0) = Field(
         ...,
-        description="Count of milestones completed over the case's life. A raw count, not a fraction: milestones complete opportunistically and a case can resolve without traversing the mitigation path, so there is no fixed total to compare against.",
+        description="Count of the milestones `CaseDetail.milestones_completed` lists. A raw count, not a fraction: milestones complete opportunistically and a case can resolve without traversing the mitigation path, so there is no fixed total to compare against.",
         title="Milestones Completed",
     )
     total_duration_minutes: conint(ge=0) = Field(
         ...,
-        description="Total time from case creation to resolution",
+        description="Minutes from case creation to its terminal time: a RESOLVED case's `resolved_at`, a CLOSED case's `closed_at`",
         title="Total Duration Minutes",
     )
 
@@ -1227,23 +1449,29 @@ class RoleAssignmentResponse(BaseModel):
 class RootCauseSummary(BaseModel):
     category: constr(max_length=100) = Field(
         ...,
-        description="Category: code | config | environment | network | data | hardware | external | human | other",
+        description="The category of the hypothesis `root_cause_id` names, else 'other': code | config | environment | network | data | database | hardware | security | external | human | other",
         title="Category",
     )
     cause_assurance: constr(max_length=50) = Field(
         ...,
-        description="Engine-derived assurance grade behind this cause (no_root | mechanistic | confirmed), recomputed from the causal graph. The read-time label #572/INV-28 requires beside the cause text: only 'confirmed' is counterfactually verified; 'mechanistic' is identified but unconfirmed; 'no_root' was stated by the assistant without graph validation.",
+        description="Engine-derived assurance grade behind this cause (no_root | mechanistic | confirmed | unrecorded), read from the case's outcome record. The read-time label #572/INV-28 requires beside the cause text: only 'confirmed' is counterfactually verified; 'mechanistic' is identified but unconfirmed; 'no_root' was stated by the assistant without graph validation; 'unrecorded': the case's record holds no grade.",
         title="Cause Assurance",
     )
     cause_overclaim: bool | None = Field(
         False,
-        description="True when the conclusion claims 'verified' certainty while the assurance grade is below 'confirmed' (conclusion_overclaims seam). The frontend should surface a caution affordance when set.",
+        description="True when the conclusion claims 'verified' certainty while the assurance grade is below 'confirmed' (conclusion_overclaims seam), as the case's record holds it; false when the grade is 'unrecorded'. The frontend should surface a caution affordance when set.",
         title="Cause Overclaim",
     )
     description: constr(max_length=1000) = Field(
-        ..., description="What caused the problem", title="Description"
+        ...,
+        description="The root cause the case concluded, or 'No root cause was recorded.' when it concluded none",
+        title="Description",
     )
-    root_cause_id: str = Field(..., description="Root cause identifier", title="Root Cause Id")
+    root_cause_id: str = Field(
+        ...,
+        description="When the case concluded a cause, the id of its first VALIDATED hypothesis, else of the standing hypothesis the conclusion named; otherwise 'unknown'",
+        title="Root Cause Id",
+    )
 
 
 class RunbookDifficulty(Enum):
@@ -1285,8 +1513,8 @@ class SearchRequest(BaseModel):
     document_type: str | None = Field(
         None, description="Filter by document type", title="Document Type"
     )
-    filters: dict[str, Any] | None = Field(
-        None, description="Advanced filters for search", title="Filters"
+    filters: dict[str, str] | None = Field(
+        None, description="Advanced filters for search; every value is a string", title="Filters"
     )
     limit: conint(le=100, gt=0) | None = Field(
         10, description="Maximum number of results", title="Limit"
@@ -1321,25 +1549,37 @@ class SessionResponse(BaseModel):
 
 class SolutionSummary(BaseModel):
     applied_at: AwareDatetime = Field(
-        ..., description="When solution was applied", title="Applied At"
+        ...,
+        description="The case's terminal time, with or without a recorded fix: a RESOLVED case's `resolved_at`, a CLOSED case's `closed_at`. Nothing records when a fix ran",
+        title="Applied At",
     )
     applied_by: str = Field(
-        ..., description="Who applied the solution (user_id or 'agent')", title="Applied By"
+        ...,
+        description="The case's effective driver (user_id, ADR-020 D6): nothing records who ran a fix",
+        title="Applied By",
     )
     description: constr(max_length=2000) = Field(
-        ..., description="What was done to fix the problem", title="Description"
+        ...,
+        description="The last fix the case's outcome record holds as executed, or 'No fix was recorded as executed.'. The record is read only when it was folded under the case's current state; otherwise this reads as no fix",
+        title="Description",
     )
 
 
 class SolutionVerificationData(BaseModel):
     details: constr(max_length=1000) = Field(
-        ..., description="Verification details and metrics", title="Details"
+        ...,
+        description="\"The case's outcome was not recorded.\" with no outcome record folded under the case's current state, or on a CLOSED case with no closure on it; on a CLOSED case whose closure is on record, the closure's statement (its label where the record holds none); on a RESOLVED case, a sentence on whether the fix was confirmed",
+        title="Details",
     )
     verification_method: constr(max_length=500) = Field(
-        ..., description="How verification was done", title="Verification Method"
+        ...,
+        description="'Evidence recorded in the case' when verified; else 'Not verified' on a CLOSED case whose closure is on record; else 'Not recorded', as with no outcome record folded under the case's current state",
+        title="Verification Method",
     )
     verified: bool = Field(
-        ..., description="Whether solution effectiveness was verified", title="Verified"
+        ...,
+        description="Whether the case's outcome record, folded under the case's current state, holds rows confirming the fix; on a CLOSED case, only when its closure is on record and the close declined that confirmed resolution (`resolution_declined`). False with no such record",
+        title="Verified",
     )
 
 
@@ -1476,9 +1716,9 @@ class TraceBackendStatus(BaseModel):
         description="Traces the serving worker process holds in the SDK's local replay database, unsent; null when it has built no client, its database is not open, or the SDK's internals could not be read. Other workers and replicas are not counted.",
         title="Parked Messages",
     )
-    ping_interval_s: int | None = Field(
+    ping_interval_s: float | None = Field(
         ...,
-        description="Seconds between the SDK's connection pings. After a failed send the SDK parks every later trace until a ping succeeds or a delete replays them, so this bounds how long a parked trace waits. Null when no trace backend is configured.",
+        description="Seconds between the SDK's connection pings. After a failed send or ping the SDK parks every later trace until a ping succeeds or a delete on that worker replays them, so this bounds how long a parked trace waits. The SDK's own interval when the backend URL has no path, the form checked live; under any other form, whose ping would reach the host root, one so long the SDK in effect never pings. Null when no trace backend is configured.",
         title="Ping Interval S",
     )
     project: str | None = Field(
@@ -1493,7 +1733,7 @@ class TraceBackendStatus(BaseModel):
     )
     server_connection: ServerConnection = Field(
         ...,
-        description="The serving worker's SDK client's view of its backend: 'connected'; 'disconnected' after a failed send, while it parks traces locally; 'no_client' when that worker process has built none; 'unknown' when the SDK's internals could not be read. Other workers and replicas are not reported.",
+        description="The serving worker's SDK client's view of its backend: 'connected'; 'disconnected' after a send or a connection ping failed, while it parks traces locally; 'no_client' when that worker process has built none; 'unknown' when the SDK's internals could not be read. Other workers and replicas are not reported.",
         title="Server Connection",
     )
 
@@ -1752,53 +1992,39 @@ class BodyUploadDocumentApiV1KnowledgeDocumentsPost(BaseModel):
     title: str = Field(..., title="Title")
 
 
-class CaseDetail(BaseModel):
-    case_id: str = Field(..., title="Case Id")
-    closed_at: AwareDatetime | None = Field(..., title="Closed At")
-    closure_reason: ClosureReason | None
-    created_at: AwareDatetime = Field(..., title="Created At")
-    creator_display_name: str | None = Field(None, title="Creator Display Name")
-    current_stage: InvestigationStage | None
-    current_turn: int = Field(
+class CaseClosureView(BaseModel):
+    label: str = Field(
         ...,
-        description="The MESSAGE clock: every persisted exchange advances it, asides included. It is what `Message.turn_number`, evidence `uploaded_at_turn` and the conversation anchors are keyed on, so keep using it to ADDRESS a turn — and prefer `investigation_turn` to DISPLAY one.",
-        title="Current Turn",
+        description="The closure summary's sentence: the line the case's closure summary states, saying the case closed and why. Display copy, not contract: its text may change in any release, so branch on `reason`.",
+        title="Label",
     )
-    deleting: bool | None = Field(
-        False,
-        description="True while a delete of this case runs (#2510). Show the case read-only and read it again, backing off from 2 s to at most every 10 s for at most 60 s, until it is gone (404) or this clears; then keep it read-only until the next user action reads it again. Best-effort both ways: it reports the delete's tombstone, which a delete writes before it checks for in-flight work and which lapses 30 s after its last renewal unless removed, so true can stand for up to 30 s with no delete running, and false means no delete is known to run. A turn can still meet 409 `CASE_DELETE_IN_PROGRESS` or 404. Set on `GET /cases/{case_id}`; false on every other surface that embeds `CaseDetail`.",
-        title="Deleting",
+    reason: ClosureReason
+    short_label: str = Field(
+        ...,
+        description="The reason's compact form in title case, for a surface already saying the case closed. Display copy, not contract: its text may change in any release, so branch on `reason`.",
+        title="Short Label",
     )
-    description: str = Field(..., title="Description")
-    driver_display_name: str | None = Field(None, title="Driver Display Name")
-    driver_id: str | None = Field(None, title="Driver Id")
-    enterprise_id: str = Field(..., title="Enterprise Id")
-    escalated: bool = Field(..., title="Escalated")
-    evidence_count: int = Field(..., title="Evidence Count")
-    hypothesis_count: int = Field(..., title="Hypothesis Count")
-    investigation_turn: int | None = Field(
+    statement: str | None = Field(
         None,
-        description="How many of this case's turns so far were investigation work (#1329/#1387) — the same quantity `TurnResponse.investigation_turn` and `CaseUIResponse.investigation_turn` report. Excludes out-of-band turns (small talk, trivia, questions about FaultMaven itself), which are answered outside the investigation: an aside advances `current_turn` and leaves this alone. Null when the server predates the field.",
-        title="Investigation Turn",
+        description="The case's closing line, composed from its outcome record: the line the chat states when the case closes, for every reader. Display copy, not contract: its text may change in any release, so branch on `reason`. Null on a record below shape 7, the shape that added the reported turns, until `fm-backfill-case-outcome` rewrites it.",
+        title="Statement",
     )
-    is_terminal: bool = Field(..., title="Is Terminal")
-    last_activity_at: AwareDatetime = Field(..., title="Last Activity At")
-    milestones_completed: list[str] = Field(..., title="Milestones Completed")
-    organization_id: str | None = Field(None, title="Organization Id")
-    pending_milestones: list[str] = Field(..., title="Pending Milestones")
-    resolved_at: AwareDatetime | None = Field(..., title="Resolved At")
-    shared_team_ids: list[str] | None = Field(None, title="Shared Team Ids")
-    solution_count: int = Field(..., title="Solution Count")
-    source: str | None = Field("copilot", title="Source")
-    state: CaseState
-    title: str = Field(..., title="Title")
-    turns_without_progress: int = Field(..., title="Turns Without Progress")
-    updated_at: AwareDatetime = Field(..., title="Updated At")
-    user_id: str = Field(..., title="User Id")
-    valid_next_states: list[SelectableNextState] | None = Field(
+    title: str = Field(
+        ...,
+        description='The reason\'s name in sentence case, for a heading or after "Closed -". Display copy, not contract: its text may change in any release, so branch on `reason`.',
+        title="Title",
+    )
+
+
+class CaseOutcomeView(BaseModel):
+    closure: CaseClosureView | None = Field(
         None,
-        description="Case actions the USER may select from the status menu — selectability, not legality. Only CLOSED is ever listed, because closing is the one decision that needs no precondition. The two legal edges that never appear here are earned from case content and offered by the agent through a confirmation handshake: INQUIRY → INVESTIGATING by a confirmed problem statement (Gate 1), and INVESTIGATING → RESOLVED by a confirmed root-cause elimination. Requesting either is refused.",
-        title="Valid Next States",
+        description="Null unless the case is CLOSED and its terminal outcome record is stored: null on a RESOLVED or open case. A client then renders a bare closed state for a CLOSED case, never a label of its own.",
+    )
+    solution_label: str | None = Field(
+        None,
+        description='The solution row\'s label, read from the outcome record alone: "Verified" when the record shows `solution_verified`, "Confirmed to work" when the outcome record folded under CLOSED with `resolution_declined`, else "Not verified". Set for every case with an outcome record. Display copy, not contract: its text may change in any release.',
+        title="Solution Label",
     )
 
 
@@ -1871,6 +2097,15 @@ class DispositionEligibility(BaseModel):
 
 class EnvConfigStatusResponse(BaseModel):
     auth_mode: str = Field(..., description="'local' or 'oauth'", title="Auth Mode")
+    case_archiving_start_date: date_aliased | None = Field(
+        None,
+        description="No case is archived before this day begins, at 00:00 UTC (CASE_ARCHIVING_START_DATE). Null: no case is archived.",
+        title="Case Archiving Start Date",
+    )
+    container_memory: ContainerMemoryStatus = Field(
+        ...,
+        description="The jobs' address-space caps for this configuration (Principle 14, Container memory) beside the container's cgroup memory limit and OOM grouping, and whether the caps alone exceed it.",
+    )
     database_timeouts: DatabaseTimeoutsStatus = Field(
         ...,
         description="The bounds in force on a database that stops answering: the PostgreSQL command, connect and statement timeouts the engine was built with, and the deadline on the token-revocation read.",
@@ -1880,6 +2115,7 @@ class EnvConfigStatusResponse(BaseModel):
         description="'sqlite' or 'postgresql' — the dialect of the database engine the running process built; 'not initialized' before it has built one",
         title="Db Backend",
     )
+    deletion_records: DeletionRecordsStatus
     deployment: str = Field(
         ...,
         description="'standalone' or 'cloud' — from DEPLOYMENT_MODE (ADR-004)",
@@ -1892,12 +2128,20 @@ class EnvConfigStatusResponse(BaseModel):
         ...,
         description="The KB indexing request window, and this process's indexing slot: how many encodes it holds and how long the running one has run.",
     )
-    llm_provider: str = Field(..., description="Primary LLM provider name", title="Llm Provider")
+    llm_provider: str = Field(
+        ...,
+        description="The provider routing tries first: the head of the provider registry's fallback chain, the same value GET /admin/llm/config reports as primary_provider. `not_set` when the chain is empty.",
+        title="Llm Provider",
+    )
     personal_tenant_limits: PersonalTenantLimitsStatus = Field(
         ...,
         description="Effective values of the settings that bound self-service sign-up: whether an org-less SSO identity may provision a personal tenant, how many such tenants may be provisioned per hour deployment-wide, and how many investigation turns each one gets per UTC day.",
     )
     pii_redaction_enabled: bool = Field(..., title="Pii Redaction Enabled")
+    prompt_budget: PromptBudgetStatus = Field(
+        ...,
+        description="The prompt budget a turn's first build is sized to: the configured and in-effect targets and the hard ceiling (#3411).",
+    )
     rate_limit_enabled: bool = Field(
         ...,
         description="Rate limiting middleware is installed on this deployment. Read from the running middleware stack rather than from configuration: no rate-limit setting exists, the protection presets decide by environment name, and no environment variable turns it off. A deployment reports false here only if protection setup raised and the development carve-out let it boot anyway.",
@@ -1916,7 +2160,7 @@ class EnvConfigStatusResponse(BaseModel):
     timestamp: AwareDatetime = Field(..., title="Timestamp")
     trace_backend: TraceBackendStatus = Field(
         ...,
-        description="The LLM trace SDK's process policy (crash reporting, content capture, project, ping interval) and the serving worker's trace client: whether its last send reached the backend, and how many traces it holds unsent.",
+        description="The LLM trace SDK's process policy (crash reporting, content capture, project, ping interval) and the serving worker's trace client: whether it reaches the backend, and how many traces it holds unsent.",
     )
     turn_timing: TurnTimingStatus = Field(
         ...,
@@ -1971,7 +2215,7 @@ class InvestigationProgressSummary(BaseModel):
     )
     completed_stage_gates: list[str] | None = Field(
         None,
-        description="Completed stage-gate milestones (e.g. mitigation_accepted, solution_verified)",
+        description="Completed stage-gate milestones (e.g. mitigation_accepted, solution_verified), as `CaseDetail.milestones_completed` lists them",
         title="Completed Stage Gates",
     )
     current_stage: InvestigationStage = Field(
@@ -1995,7 +2239,7 @@ class LLMConfigResponse(BaseModel):
     )
     config_sources: dict[str, str] | None = Field(
         None,
-        description="Provenance per overridable setting key: 'admin-override' (set via the dashboard, stored in the DB) or 'env-default' (.env / seed). Always 'env-default' in standalone (no DB overrides).",
+        description="Provenance per storable setting key (each role's provider and model, strict_provider_mode, each provider's API key): 'admin-override' (a row is stored, a blank one included) or 'env-default' (.env / seed). Always 'env-default' in standalone (no DB overrides).",
         title="Config Sources",
     )
     deployment: str = Field(
@@ -2004,13 +2248,43 @@ class LLMConfigResponse(BaseModel):
     fallback_chain: list[str] = Field(..., title="Fallback Chain")
     primary_provider: str = Field(..., title="Primary Provider")
     providers: dict[str, LLMProviderDetail] = Field(..., title="Providers")
+    retired_stored_keys: list[str] | None = Field(
+        None,
+        description="Stored keys nothing applies (retired names, #3436): removable by PUT's reset or fm-llm-overrides. Names only, never values; empty in standalone.",
+        title="Retired Stored Keys",
+    )
     role_routing: list[LLMRoleRouting] | None = Field(
         None,
-        description="Resolved (provider, model) per capability role, with provenance. Read-only: role routing is set in the environment and is not in the dashboard's override allowlist.",
+        description="Resolved (provider, model) per capability role, with provenance. A stored blank provider follows chat: its row reads 'inherited' while config_sources reports the key 'admin-override'.",
         title="Role Routing",
     )
     strict_mode: bool = Field(..., title="Strict Mode")
     timestamp: AwareDatetime = Field(..., title="Timestamp")
+
+
+class LLMConfigUpdateRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    api_key: str | None = Field(
+        None, description="New API key value for provider_name (with it)", title="Api Key"
+    )
+    provider_name: str | None = Field(
+        None, description="The provider whose API key is set (with api_key)", title="Provider Name"
+    )
+    reset: list[str] | None = Field(
+        None,
+        description="Stored keys to remove, each back to the environment's value; a role's provider takes its stored model with it",
+        title="Reset",
+    )
+    roles: dict[str, LLMRolePairUpdate] | None = Field(
+        None,
+        description="Per role (chat, classifier, synthesis, knowledge, da, structured_output), the pair to store",
+        title="Roles",
+    )
+    strict_mode: bool | None = Field(
+        None, description="Store strict_provider_mode", title="Strict Mode"
+    )
 
 
 class LLMUsageBucket(BaseModel):
@@ -2227,17 +2501,11 @@ class TurnResponse(BaseModel):
     )
     sources: list[Source] | None = Field(
         None,
-        description="Knowledge the engine put in front of the model for this turn, as the prompt the model answered from actually carried it, after the section budget. Two origins, told apart by `metadata.trigger`. `symptom` / `root_cause`: the runbooks the KB pre-fetch admitted (the PUSH channel, governed by KB_PREFETCH_ENABLED). A pre-fetch that fires while the turn's response is applied (the case transitions, the root-cause edge) first reaches the NEXT turn's prompt, and is listed there; INQUIRY's symptom search runs before the prompt is built, so it reaches its own turn. The context stands in every prompt until a pre-fetch replaces it, so it repeats turn to turn; `new_this_turn` marks the excerpts the previous pre-fetched context did not carry. `question`: the runbooks a lookup found for the user's own question about the knowledge base on this turn — present whatever KB_PREFETCH_ENABLED says, and always `new_this_turn`. Each entry carries the matched excerpt as `content`, the retrieval score as `confidence`, and the runbook's `document_id`/`title` under `metadata` so a client can link to it. Empty when the prompt carried neither — the push disabled or nothing pre-fetched, and no question about the knowledge base. Runbooks the model fetched itself via the kb_qa tool are NOT represented: that tool returns a formatted answer string, so per-turn identity is not available at the tool boundary. The turn retrieves with the case driver's knowledge; each excerpt is checked against the requester when returned, and one of a runbook the requester cannot open (no longer shared with them, or never was), or one with no `metadata.document_id`, is returned redacted: `type` and `new_this_turn` kept, `content` empty, `confidence` null, and `metadata` of only `{\"access\": \"restricted\"}`.",
+        description="The knowledge-base sections the model was given for this turn, each listed once, under one of three origins told apart by `metadata.trigger`. `symptom` / `root_cause`: the pre-fetched sections (the PUSH channel, governed by KB_PREFETCH_ENABLED) the prompt carried after the section budget, less any a search of this turn also found. A pre-fetch that fires while the turn's response is applied (the case transitions, the root-cause edge) first reaches the NEXT turn's prompt, and is listed there; INQUIRY's symptom search runs before the prompt is built, so it reaches its own turn. The context stands in every prompt until a pre-fetch replaces it, so it repeats turn to turn; `new_this_turn` marks the excerpts the previous pre-fetched context did not carry. `question`: the sections a lookup found for the user's own question about the knowledge base on this turn — present whatever KB_PREFETCH_ENABLED says. `kb_qa`: sections the model's own kb_qa calls answered from on this turn, when the reply came from the tool loop that saw them; capped (five, two per runbook, best-scored first), never one without a document id, and never one the lookup also found, which stays `question`. Both searches' entries are always `new_this_turn`, and one that took over a pushed section carries `metadata.also_pushed`. Each entry carries the matched excerpt as `content`, the retrieval score as `confidence`, and the runbook's `document_id`/`title` under `metadata` so a client can link to it. Empty when none of the three supplied a section. The turn retrieves with the case driver's knowledge; each excerpt is checked against the requester when returned, and one of a runbook the requester cannot open (no longer shared with them, or never was), or one with no `metadata.document_id`, is returned redacted: `type` and `new_this_turn` kept, `content` empty, `confidence` null, and `metadata` of only `{\"access\": \"restricted\", \"runbook\": n}`. `n` is an integer from 1, numbered by first appearance among this list's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two responses says nothing about whether they are one runbook.",
         title="Sources",
     )
     suggested_actions: list[SuggestedActionResponse] | None = Field(None, title="Suggested Actions")
     turn_number: int = Field(..., title="Turn Number")
-
-
-class AdminCaseContentResponse(BaseModel):
-    access: Access = Field(..., title="Access")
-    case: CaseDetail
-    grant: BreakGlassGrant | None = None
 
 
 class AdminCaseListResponse(BaseModel):
@@ -2247,6 +2515,73 @@ class AdminCaseListResponse(BaseModel):
     offset: int = Field(..., title="Offset")
     total_count: int = Field(..., title="Total Count")
     view: Literal["full"] = Field("full", title="View")
+
+
+class CaseDetail(BaseModel):
+    archive: CaseArchive | None = Field(
+        None,
+        description="Set when the case is archived: it is read-only and in no list or search. On `GET /cases/{case_id}` its `description` is then a fixed text, its counts are 0 and `escalated` is false, which says nothing about what the case held, and `current_turn` is `investigation_turn`. `GET /cases/{case_id}/record` holds the content; every other read of it answers 409 `CASE_ARCHIVED`. Null for a case that is not archived.",
+    )
+    archives_at: AwareDatetime | None = Field(
+        None,
+        description="The earliest time this finished case can be archived, in UTC: 90 days after the latest of its end, its last user turn and an undo of its archiving, and never before the server's start date. A daily job archives the case at its next run after that, so the time can be in the past: the case is then due to be archived. A new turn moves it. Null until 14 days before it, for a case that is not finished, is archived or is being deleted, and on a server that archives nothing. Set on `GET /cases/{case_id}`; null on every other surface that embeds `CaseDetail`.",
+        title="Archives At",
+    )
+    case_id: str = Field(..., title="Case Id")
+    closed_at: AwareDatetime | None = Field(..., title="Closed At")
+    closure_reason: ClosureReason | None
+    created_at: AwareDatetime = Field(..., title="Created At")
+    creator_display_name: str | None = Field(None, title="Creator Display Name")
+    current_stage: InvestigationStage | None
+    current_turn: int = Field(
+        ...,
+        description="The MESSAGE clock: every persisted exchange advances it, asides included. It is what `Message.turn_number`, evidence `uploaded_at_turn` and the conversation anchors are keyed on, so keep using it to ADDRESS a turn — and prefer `investigation_turn` to DISPLAY one.",
+        title="Current Turn",
+    )
+    deleting: bool | None = Field(
+        False,
+        description="True while this case is marked as being deleted, which no request undoes, and while a delete of it runs (#2510). Show the case read-only and read it again, backing off from 2 s to at most every 10 s for at most 60 s, until it is gone (404) or this clears; then keep it read-only until the next user action reads it again. Unmarked, it is best-effort both ways: it reports the delete's tombstone, which a delete writes before it checks for in-flight work and which lapses 30 s after its last renewal unless removed, so true can stand for up to 30 s with no delete running, and false means no delete is known to run. A turn can still meet 409 `CASE_DELETE_IN_PROGRESS` or 404. Set on `GET /cases/{case_id}`; false on every other surface that embeds `CaseDetail`.",
+        title="Deleting",
+    )
+    description: str = Field(..., title="Description")
+    driver_display_name: str | None = Field(None, title="Driver Display Name")
+    driver_id: str | None = Field(None, title="Driver Id")
+    enterprise_id: str = Field(..., title="Enterprise Id")
+    escalated: bool = Field(..., title="Escalated")
+    evidence_count: int = Field(..., title="Evidence Count")
+    hypothesis_count: int = Field(..., title="Hypothesis Count")
+    investigation_turn: int | None = Field(
+        None,
+        description="How many of this case's turns so far were investigation work (#1329/#1387) — the same quantity `TurnResponse.investigation_turn` and `CaseUIResponse.investigation_turn` report. Excludes out-of-band turns (small talk, trivia, questions about FaultMaven itself), which are answered outside the investigation: an aside advances `current_turn` and leaves this alone. Null when the server predates the field.",
+        title="Investigation Turn",
+    )
+    is_terminal: bool = Field(..., title="Is Terminal")
+    last_activity_at: AwareDatetime = Field(..., title="Last Activity At")
+    milestones_completed: list[str] = Field(
+        ...,
+        description="The milestones the case's outcome record shows as reached: the list its report states. A mitigation verified and then seen relapsing on a bound re-check is not listed (#2609). Empty for a case with no outcome record.",
+        title="Milestones Completed",
+    )
+    organization_id: str | None = Field(None, title="Organization Id")
+    outcome: CaseOutcomeView | None = Field(
+        None,
+        description="The case's outcome as its outcome record states it. Null for a case with no outcome record; a client then renders a bare closed state for a CLOSED case and no solution row, never a label of its own.",
+    )
+    pending_milestones: list[str] = Field(..., title="Pending Milestones")
+    resolved_at: AwareDatetime | None = Field(..., title="Resolved At")
+    shared_team_ids: list[str] | None = Field(None, title="Shared Team Ids")
+    solution_count: int = Field(..., title="Solution Count")
+    source: str | None = Field("copilot", title="Source")
+    state: CaseState
+    title: str = Field(..., title="Title")
+    turns_without_progress: int = Field(..., title="Turns Without Progress")
+    updated_at: AwareDatetime = Field(..., title="Updated At")
+    user_id: str = Field(..., title="User Id")
+    valid_next_states: list[SelectableNextState] | None = Field(
+        None,
+        description="Case actions the USER may select from the status menu — selectability, not legality. Only CLOSED is ever listed, because closing is the one decision that needs no precondition. The two legal edges that never appear here are earned from case content and offered by the agent through a confirmation handshake: INQUIRY → INVESTIGATING by a confirmed problem statement (Gate 1), and INVESTIGATING → RESOLVED by a confirmed root-cause elimination. Requesting either is refused.",
+        title="Valid Next States",
+    )
 
 
 class CaseEvidenceListResponse(BaseModel):
@@ -2419,7 +2754,7 @@ class CaseUIResponseResolved(BaseModel):
     )
     problem_statement: constr(max_length=1000) | None = Field(
         None,
-        description="Confirmed problem statement carried over from INQUIRY (sourced from case.description).",
+        description="The case's problem statement (`case.description`), null when empty. A case closed from INQUIRY confirmed no statement.",
         title="Problem Statement",
     )
     problem_verification: ProblemVerificationData | None = Field(
@@ -2428,20 +2763,26 @@ class CaseUIResponseResolved(BaseModel):
     )
     reports_available: list[ReportAvailability] | None = Field(
         None,
-        description="Available reports (incident report, post-mortem, runbook)",
+        description="The case's summary report (resolution or closure), then its runbooks, drafted or published, where the deployment runs the conversion service",
         title="Reports Available",
     )
     resolution_summary: ResolutionSummary = Field(
         ..., description="Overall resolution metrics and insights"
     )
     resolved_at: AwareDatetime = Field(
-        ..., description="When case was resolved", title="Resolved At"
+        ...,
+        description="The case's terminal time: a RESOLVED case's `resolved_at`, a CLOSED case's `closed_at`",
+        title="Resolved At",
     )
-    root_cause: RootCauseSummary = Field(..., description="What caused the problem")
-    solution_applied: SolutionSummary = Field(..., description="Solution that fixed the problem")
+    root_cause: RootCauseSummary = Field(
+        ..., description="The root cause the case concluded, if any"
+    )
+    solution_applied: SolutionSummary = Field(
+        ..., description="The last executed fix, as `SolutionSummary.description` states"
+    )
     state: State = Field(
         ...,
-        description="Case terminal state: 'resolved' (with solution) or 'closed' (without investigation)",
+        description="The case's terminal state, 'resolved' or 'closed'. A closed case may carry an investigation",
         title="State",
     )
     title: constr(max_length=200) = Field(..., description="Case title", title="Title")
@@ -2455,7 +2796,7 @@ class CaseUIResponseResolved(BaseModel):
         title="Valid Next States",
     )
     verification_status: SolutionVerificationData = Field(
-        ..., description="How solution effectiveness was verified"
+        ..., description="Whether the fix is confirmed, as `SolutionVerificationData` states"
     )
 
 
@@ -2479,7 +2820,7 @@ class Message(BaseModel):
     role: Role = Field(..., title="Role")
     sources: list[Source] | None = Field(
         None,
-        description='On an assistant row: the knowledge-base runbooks that turn\'s prompt carried — pre-fetched, or found for the user\'s question about the knowledge base (`metadata.trigger`) — exactly as the live `TurnResponse.sources` returned them, `new_this_turn` included, and gated the same way for the reader making this request: an excerpt of a runbook the reader cannot open, or one with no `metadata.document_id`, is returned with empty `content`, null `confidence` and `metadata` of only `{"access": "restricted"}`. Null on a row whose prompt carried none (and on every user or system row).',
+        description='On an assistant row: the knowledge-base sections the model was given on that turn — pre-fetched, found for the user\'s question about the knowledge base, or cited from the assistant\'s own kb_qa search (`metadata.trigger`) — exactly as the live `TurnResponse.sources` returned them, `new_this_turn` included, and gated the same way for the reader making this request: an excerpt of a runbook the reader cannot open, or one with no `metadata.document_id`, is returned with empty `content`, null `confidence` and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this row\'s redacted entries and derived from nothing else, never the runbook\'s id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two rows says nothing about whether they are one runbook. The operator break-glass transcript (`/admin/cases/{case_id}/messages`) returns the stored copy, ungated and with no `runbook` key. Null on a row whose turn listed none (and on every user or system row).',
         title="Sources",
     )
     token_count: int | None = Field(
@@ -2502,6 +2843,12 @@ class ReportGenerationResponse(BaseModel):
     reports: list[CaseReport] = Field(..., description="Generated reports", title="Reports")
 
 
+class AdminCaseContentResponse(BaseModel):
+    access: Access = Field(..., title="Access")
+    case: CaseDetail
+    grant: BreakGlassGrant | None = None
+
+
 class CaseMessagesResponse(BaseModel):
     debug_info: MessageRetrievalDebugInfo | None = Field(
         None, description="Debug information (only when include_debug=true)"
@@ -2516,7 +2863,9 @@ class CaseMessagesResponse(BaseModel):
         None, description="Offset for next page (null if no more pages)", title="Next Offset"
     )
     retrieved_count: int = Field(
-        ..., description="Number of messages successfully retrieved", title="Retrieved Count"
+        ...,
+        description="Number of messages returned on this page: fewer than the page consumed when a stored row could not be loaded or converted and was skipped",
+        title="Retrieved Count",
     )
     total_count: int = Field(
         ..., description="Total number of messages in the case", title="Total Count"
