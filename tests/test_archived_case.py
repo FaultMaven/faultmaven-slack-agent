@@ -387,6 +387,22 @@ def test_what_the_reply_to_an_unreadable_file_asks_for_is_answered(
     assert any("the disk filled at 02:14" in text for text in t.slack.texts)
 
 
+def test_an_unreadable_file_after_a_failed_first_turn_needs_no_mention(thread, monkeypatch):
+    """The thread has a case, although no turn of it has landed yet."""
+
+    refused = httpx.MockTransport(lambda _request: httpx.Response(403))
+    monkeypatch.setattr(events_mod, "download_message_content", partial(
+        download_message_content, http_client=httpx.Client(transport=refused)))
+    opened = httpx.Response(201, json={"case_id": "case_2"})
+    t = thread("C1", opened, _RATE_LIMITED, opened=False)
+
+    t.send("mention", 1)
+    t.send("mention", 2, files=_UNREADABLE)
+
+    assert t.slack.texts[-1] == turn_mod.UNREADABLE_FILES_TEXT
+    assert len(t.backend.requests) == 2  # the case, and the turn that was refused
+
+
 def test_a_reply_that_asks_for_a_mention_already_does_not_ask_twice(thread):
     t = thread("C1", httpx.Response(302), opened=False)
     t.send("mention")
