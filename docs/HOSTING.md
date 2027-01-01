@@ -262,6 +262,23 @@ credential to also reset.
 **Blast radius.** A failure here degrades Slack only; the dashboard and Copilot
 authenticate through WorkOS/PKCE.
 
+## Runbooks in Slack investigations
+
+A case started in Slack belongs to the workspace's service account, so it searches
+the runbooks that account can read. It leaves out the ones that ship with
+FaultMaven, because not all of them have been reviewed yet, and nobody can change
+that from Slack. Until someone shares a runbook with the workspace's team, there is
+usually nothing to search. To give Slack investigations runbooks, on the FaultMaven
+side:
+
+- share your own runbooks with the workspace's team; or
+- include the shipped ones: set `INVESTIGATION_BUILTIN_RUNBOOKS_DEFAULT=true` on the
+  API. It reaches the cases created afterwards, for every account that saved no
+  choice of its own.
+
+This is how API contract 19.15.1 and newer behave. From 19.14.0 up to that, the
+shipped runbooks are included unless the variable is `false`.
+
 ## Single-replica (for now)
 
 The Postgres OAuth store is replica-safe, but the **thread→case map** and the
