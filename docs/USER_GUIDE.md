@@ -93,7 +93,9 @@ collaborate in the thread:
   signal.
 - **It names its runbooks.** A small "Sources" line under a reply gives the titles
   of the runbooks it used, or found for your question (the first three, then how
-  many more). No line means the reply cites none.
+  many more). No line means the reply cites none. An investigation started in
+  Slack leaves out the runbooks that ship with FaultMaven unless whoever runs the
+  agent turned them on. Asking what the knowledge base holds still finds them.
 
 ### Sharing data: a snippet or a file, not the message text
 
