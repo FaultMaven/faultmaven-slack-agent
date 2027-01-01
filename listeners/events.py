@@ -143,7 +143,10 @@ def case_id_in_message(message: dict, *, bot_user_id, bot_id) -> str | None:
         for element in block.get("elements") or []:
             if not isinstance(element, dict):
                 continue
-            found = _CASE_POINTER_RE.search(element.get("text") or "")
+            text = element.get("text")
+            if not isinstance(text, str):
+                continue  # a button's ``text`` is an object
+            found = _CASE_POINTER_RE.search(text)
             if found:
                 return found.group(1)
     return None
