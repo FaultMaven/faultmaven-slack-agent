@@ -364,6 +364,20 @@ class Format(Enum):
     html = "html"
 
 
+class CaseRunbookUse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    use_builtin_runbooks: bool = Field(
+        ...,
+        description="Whether that includes the built-in runbooks. Kept, and without effect, while `use_runbooks` is false.",
+        title="Use Builtin Runbooks",
+    )
+    use_runbooks: bool = Field(
+        ..., description="Whether the investigation searches runbooks at all", title="Use Runbooks"
+    )
+
+
 class CaseState(Enum):
     inquiry = "inquiry"
     investigating = "investigating"
@@ -1474,6 +1488,11 @@ class RootCauseSummary(BaseModel):
     )
 
 
+class RunbookDefaults(BaseModel):
+    use_builtin_runbooks: bool = Field(..., title="Use Builtin Runbooks")
+    use_runbooks: bool = Field(..., title="Use Runbooks")
+
+
 class RunbookDifficulty(Enum):
     beginner = "beginner"
     intermediate = "intermediate"
@@ -1863,6 +1882,41 @@ class UserInfoResponse(BaseModel):
     )
     user_id: str = Field(..., description="Unique user identifier", title="User Id")
     username: str = Field(..., description="Username", title="Username")
+
+
+class UserPreferences(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    defaults: RunbookDefaults = Field(
+        ..., description="The deployment's values, in force where a preference is null"
+    )
+    use_builtin_runbooks: bool | None = Field(
+        ...,
+        description="Whether that includes the built-in runbooks. Null: the deployment's default.",
+        title="Use Builtin Runbooks",
+    )
+    use_runbooks: bool | None = Field(
+        ...,
+        description="Whether the investigation of a new case searches runbooks. Null: the deployment's default.",
+        title="Use Runbooks",
+    )
+
+
+class UserPreferencesUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    use_builtin_runbooks: bool | None = Field(
+        ...,
+        description="Whether that includes the built-in runbooks. Null: the deployment's default.",
+        title="Use Builtin Runbooks",
+    )
+    use_runbooks: bool | None = Field(
+        ...,
+        description="Whether the investigation of a new case searches runbooks. Null: the deployment's default.",
+        title="Use Runbooks",
+    )
 
 
 class UserProfile(BaseModel):
@@ -2464,7 +2518,7 @@ class Source(BaseModel):
     metadata: dict[str, Any] | None = Field(None, title="Metadata")
     new_this_turn: bool | None = Field(
         None,
-        description="For a knowledge-base source in a turn's `sources`: true when this runbook excerpt was not in the prompt of the case's previous turn that carried pre-fetched knowledge-base context. That context stands in every prompt from the turn it is fetched until the next fetch replaces it, so a client shows the list where something is new rather than under every answer. Always true on a source whose `metadata.trigger` is `question` (the runbooks a lookup found for the user's own question about the knowledge base) or `kb_qa` (a section the assistant's own knowledge-base search answered from): those answer that turn. Null on any other source.",
+        description="For a knowledge-base source in a turn's `sources`: true, because a search run for that turn found it. On a turn stored by an earlier version it can be false: the excerpt also stood in an earlier turn's prompt. Null on any other source.",
         title="New This Turn",
     )
     type: SourceType
@@ -2501,7 +2555,7 @@ class TurnResponse(BaseModel):
     )
     sources: list[Source] | None = Field(
         None,
-        description="The knowledge-base sections the model was given for this turn, each listed once, under one of three origins told apart by `metadata.trigger`. `symptom` / `root_cause`: the pre-fetched sections (the PUSH channel, governed by KB_PREFETCH_ENABLED) the prompt carried after the section budget, less any a search of this turn also found. A pre-fetch that fires while the turn's response is applied (the case transitions, the root-cause edge) first reaches the NEXT turn's prompt, and is listed there; INQUIRY's symptom search runs before the prompt is built, so it reaches its own turn. The context stands in every prompt until a pre-fetch replaces it, so it repeats turn to turn; `new_this_turn` marks the excerpts the previous pre-fetched context did not carry. `question`: the sections a lookup found for the user's own question about the knowledge base on this turn — present whatever KB_PREFETCH_ENABLED says. `kb_qa`: sections the model's own kb_qa calls answered from on this turn, when the reply came from the tool loop that saw them; capped (five, two per runbook, best-scored first), never one without a document id, and never one the lookup also found, which stays `question`. Both searches' entries are always `new_this_turn`, and one that took over a pushed section carries `metadata.also_pushed`. Each entry carries the matched excerpt as `content`, the retrieval score as `confidence`, and the runbook's `document_id`/`title` under `metadata` so a client can link to it. Empty when none of the three supplied a section. The turn retrieves with the case driver's knowledge; each excerpt is checked against the requester when returned, and one of a runbook the requester cannot open (no longer shared with them, or never was), or one with no `metadata.document_id`, is returned redacted: `type` and `new_this_turn` kept, `content` empty, `confidence` null, and `metadata` of only `{\"access\": \"restricted\", \"runbook\": n}`. `n` is an integer from 1, numbered by first appearance among this list's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two responses says nothing about whether they are one runbook.",
+        description="The runbook sections this turn's reply cites, each listed once. `metadata.trigger` says which search found it. `question`: the lookup for the user's own question about the knowledge base; what it showed is listed whether or not the reply used it. `kb_qa`: the model's own search. `symptom`: the engine's search for the problem statement, run on a turn that gives the model no search of its own. A `kb_qa` or `symptom` section is listed only when the reply says it drew on it, best-scored first, never one without a document id, and never one the lookup also found, which stays `question`. Turns stored by an earlier version can also hold `root_cause`, `symptom` sections the reply did not use, and `metadata.also_pushed`. Each entry carries the matched excerpt as `content`, the retrieval score as `confidence`, and the runbook's `document_id`/`title` under `metadata` so a client can link to it. Empty when the reply cites none. The turn retrieves with the case driver's knowledge; each excerpt is checked against the requester when returned, and one of a runbook the requester cannot open (no longer shared with them, or never was), or one with no `metadata.document_id`, is returned redacted: `type` and `new_this_turn` kept, `content` empty, `confidence` null, and `metadata` of only `{\"access\": \"restricted\", \"runbook\": n}`. `n` is an integer from 1, numbered by first appearance among this list's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two responses says nothing about whether they are one runbook.",
         title="Sources",
     )
     suggested_actions: list[SuggestedActionResponse] | None = Field(None, title="Suggested Actions")
@@ -2576,6 +2630,16 @@ class CaseDetail(BaseModel):
     title: str = Field(..., title="Title")
     turns_without_progress: int = Field(..., title="Turns Without Progress")
     updated_at: AwareDatetime = Field(..., title="Updated At")
+    use_builtin_runbooks: bool | None = Field(
+        True,
+        description="Whether that includes the built-in runbooks. Without effect while `use_runbooks` is false.",
+        title="Use Builtin Runbooks",
+    )
+    use_runbooks: bool | None = Field(
+        True,
+        description="Whether the case's investigation searches runbooks. Set when the case is created, from its creator's preference or the deployment's default, and changed by its driver with `PUT /cases/{case_id}/runbook-use`.",
+        title="Use Runbooks",
+    )
     user_id: str = Field(..., title="User Id")
     valid_next_states: list[SelectableNextState] | None = Field(
         None,
@@ -2820,7 +2884,7 @@ class Message(BaseModel):
     role: Role = Field(..., title="Role")
     sources: list[Source] | None = Field(
         None,
-        description='On an assistant row: the knowledge-base sections the model was given on that turn — pre-fetched, found for the user\'s question about the knowledge base, or cited from the assistant\'s own kb_qa search (`metadata.trigger`) — exactly as the live `TurnResponse.sources` returned them, `new_this_turn` included, and gated the same way for the reader making this request: an excerpt of a runbook the reader cannot open, or one with no `metadata.document_id`, is returned with empty `content`, null `confidence` and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this row\'s redacted entries and derived from nothing else, never the runbook\'s id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two rows says nothing about whether they are one runbook. The operator break-glass transcript (`/admin/cases/{case_id}/messages`) returns the stored copy, ungated and with no `runbook` key. Null on a row whose turn listed none (and on every user or system row).',
+        description='On an assistant row: the knowledge-base sections found for the user\'s question about the knowledge base on that turn, and those the reply says it used (`metadata.trigger`), exactly as the live `TurnResponse.sources` returned them, `new_this_turn` included, and gated the same way for the reader making this request: an excerpt of a runbook the reader cannot open, or one with no `metadata.document_id`, is returned with empty `content`, null `confidence` and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this row\'s redacted entries and derived from nothing else, never the runbook\'s id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two rows says nothing about whether they are one runbook. The operator break-glass transcript (`/admin/cases/{case_id}/messages`) returns the stored copy, ungated and with no `runbook` key. Null on a row whose turn listed none (and on every user or system row).',
         title="Sources",
     )
     token_count: int | None = Field(

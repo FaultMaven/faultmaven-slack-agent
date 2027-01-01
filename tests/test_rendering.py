@@ -514,7 +514,7 @@ _RESTRICTED = {
         ([_runbook(t) for t in "ABCDE"], "Sources: A, B, C and 2 more"),
         # Two sections of one runbook, and two runbooks with one title.
         ([_runbook("A", "1"), _runbook("A", "1"), _runbook("B", "2")], "Sources: A, B"),
-        ([_runbook("A", "1"), _runbook("A", "2")], "Sources: A, A"),
+        ([_runbook("A", "1"), _runbook("A", "2")], "Sources: A"),
         ([_RESTRICTED], None),
         ([_RESTRICTED, _runbook("A")], "Sources: A"),
         ([{"type": "knowledge_base", "metadata": None}, _runbook(None), _runbook(" ")], None),

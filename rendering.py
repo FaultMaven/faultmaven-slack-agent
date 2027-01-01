@@ -440,18 +440,15 @@ def _source_title(source: dict[str, Any]) -> str | None:
 def _sources_line(sources: list[dict[str, Any]]) -> str | None:
     """``Sources: A, B`` for the runbooks a reply cites; ``None`` for none.
 
-    A runbook can be cited by several sections and is named once. Titles only:
-    most people in a channel have no Dashboard account to open a link with.
+    Each title once: a runbook can be cited by several sections, and two with
+    one title would read as a mistake. Titles only: most people in a channel
+    have no Dashboard account to open a link with.
     """
 
-    titles: dict[str, str] = {}
-    for source in sources:
-        title = _source_title(source)
-        if title is not None:
-            titles.setdefault(str(source["metadata"].get("document_id") or title), title)
+    titles = list(dict.fromkeys(filter(None, map(_source_title, sources))))
     if not titles:
         return None
-    shown = list(titles.values())[:_MAX_SOURCE_TITLES]
+    shown = titles[:_MAX_SOURCE_TITLES]
     more = len(titles) - len(shown)
     return f"Sources: {', '.join(shown)}" + (f" and {more} more" if more else "")
 
