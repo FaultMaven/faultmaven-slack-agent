@@ -91,8 +91,9 @@ collaborate in the thread:
 - **It shows live status** while it works ("Working…"), then edits its
   reply in place with the result — a brief flash-then-update is the healthy
   signal.
-- **It grounds every step** in your runbooks and past fixes, and shows the
-  evidence behind what it concludes.
+- **It names its runbooks.** A small "Sources" line under a reply gives the titles
+  of the runbooks it used, or found for your question (the first three, then how
+  many more). No line means the reply cites none.
 
 ### Sharing data: a snippet or a file, not the message text
 

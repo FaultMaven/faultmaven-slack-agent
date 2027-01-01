@@ -59,6 +59,9 @@ _BUTTON_VALUE_LIMIT = 1900  # Slack caps button value at 2000 chars
 # A RUN command rendered in a code span; a bullet must stay readable and one
 # oversized payload must not blow the whole section past the 3000-char limit.
 _COMMAND_LIMIT = 600
+# The "Sources" line under a reply: a pointer, not a bibliography.
+_MAX_SOURCE_TITLES = 3
+_SOURCE_TITLE_LIMIT = 80
 
 
 def displayed_turn(result: TurnResult) -> int | None:
@@ -413,6 +416,46 @@ def _button_priority(action: dict[str, Any]) -> int:
     return 0 if kind in _DECISION_INTENT_TYPES and not gate1 else 1
 
 
+def _source_title(source: dict[str, Any]) -> str | None:
+    """The runbook's title, fit for one line of mrkdwn; ``None`` without one.
+
+    A runbook the reader may not open arrives with no title, so it is left out.
+    Backticks go because ``listeners.events.case_id_in_message`` reads the case
+    pointer, a code span, out of this app's context blocks: a title holding one
+    could name another case.
+    """
+
+    if source.get("type") != "knowledge_base":
+        return None
+    metadata = source.get("metadata")
+    title = metadata.get("title") if isinstance(metadata, dict) else None
+    if not isinstance(title, str):
+        return None
+    title = " ".join(title.replace("`", "'").split())
+    if len(title) > _SOURCE_TITLE_LIMIT:
+        title = title[: _SOURCE_TITLE_LIMIT - 1].rstrip() + "…"
+    return escape_mrkdwn(title) or None
+
+
+def _sources_line(sources: list[dict[str, Any]]) -> str | None:
+    """``Sources: A, B`` for the runbooks a reply cites; ``None`` for none.
+
+    A runbook can be cited by several sections and is named once. Titles only:
+    most people in a channel have no Dashboard account to open a link with.
+    """
+
+    titles: dict[str, str] = {}
+    for source in sources:
+        title = _source_title(source)
+        if title is not None:
+            titles.setdefault(str(source["metadata"].get("document_id") or title), title)
+    if not titles:
+        return None
+    shown = list(titles.values())[:_MAX_SOURCE_TITLES]
+    more = len(titles) - len(shown)
+    return f"Sources: {', '.join(shown)}" + (f" and {more} more" if more else "")
+
+
 def build_turn_blocks(
     result: TurnResult, *, case_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -447,6 +490,10 @@ def build_turn_blocks(
     parts = _chunk(to_mrkdwn(result.agent_response))
     for part in parts:
         blocks.append(_section(part))
+
+    sources = _sources_line(result.sources)
+    if sources:
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": sources}]})
 
     evidence: list[dict[str, Any]] = []
     eligible: list[dict[str, Any]] = []

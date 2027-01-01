@@ -635,7 +635,7 @@ all — while `is_unlinked` preserves the memory:
 | Pasted content | text snippet, modal text box, or shortcut body (message text is the `query`, a claim — §5.4) | `pasted_content` |
 | Hypothesis tracker | Block Kit section + lifecycle rendered as `TaskUpdateChunk`s (pending→testing→validated/refuted) | `TurnResponse` hypotheses / `progress_transparency` |
 | Suggested actions (DECIDE/RUN/EVIDENCE/FREE_SPEECH) | Interactive Block Kit buttons / prompt chips (§9.2) | `suggested_actions[]` |
-| Knowledge/runbook lookup | Rendered inline with source links; deep-link to Dashboard KB | `/knowledge/...`, returned in turns |
+| Knowledge/runbook lookup | A "Sources" context line under the reply: runbook titles, no links | `sources[]` |
 | Data requests ("paste logs from X") | Prominent **EVIDENCE** call-to-action block | `suggested_actions[type=EVIDENCE]` |
 | Case status lifecycle | Status pill in the thread reply; offer-to-close / auto-close (§6.2) | `case_state`, `closure_reason` |
 | Reports (resolution/closure/runbook) | On terminal state: summary + "Generate runbook" / "Download" buttons; markdown posted or uploaded as a snippet | `/cases/{id}/report-recommendations`, `/cases/{id}/reports` |

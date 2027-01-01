@@ -368,10 +368,17 @@ def test_parse_turn_tolerates_scalar_list_fields():
     TypeError on a committed turn (list(5) would)."""
 
     result = FaultMavenClient._parse_turn(
-        {"agent_response": "a", "milestones_completed": 5, "suggested_actions": True}
+        {"agent_response": "a", "milestones_completed": 5, "suggested_actions": True, "sources": 7}
     )
     assert result.milestones_completed == []
     assert result.suggested_actions == []
+    assert result.sources == []
+
+
+def test_parse_turn_keeps_the_sources_a_reply_cites():
+    source = {"type": "knowledge_base", "content": "…", "metadata": {"title": "Redis OOM"}}
+    result = FaultMavenClient._parse_turn({"agent_response": "a", "sources": [source, "junk"]})
+    assert result.sources == [source]
 
 
 # -- health -------------------------------------------------------------------

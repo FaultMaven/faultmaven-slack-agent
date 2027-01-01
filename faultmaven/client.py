@@ -885,6 +885,9 @@ class TurnResult:
     progress_made: bool = False
     milestones_completed: list[str] = field(default_factory=list)
     suggested_actions: list[dict[str, Any]] = field(default_factory=list)
+    #: The runbook sections the reply cites (contract 19.13.2), checked against
+    #: this agent's own account. The reply's text does not name them.
+    sources: list[dict[str, Any]] = field(default_factory=list)
     # Engine-derived assurance grade behind the case's identified cause
     # (no_root | mechanistic | confirmed). Present whenever a cause has been
     # stated. The narration in ``agent_response`` may voice that cause with
@@ -3249,6 +3252,7 @@ class FaultMavenClient:
             progress_made=bool(body.get("progress_made", False)),
             milestones_completed=_as_list(body.get("milestones_completed")),
             suggested_actions=_as_list(body.get("suggested_actions")),
+            sources=[s for s in _as_list(body.get("sources")) if isinstance(s, dict)],
             cause_assurance=cause_assurance,
             cause_overclaim=cause_overclaim,
             raw=body,
