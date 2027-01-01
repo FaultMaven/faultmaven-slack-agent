@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from faultmaven.client import TurnResult
+from listeners.events import case_id_in_message
 from rendering import _button_priority, build_turn_blocks, clean_mention
 
 
@@ -487,3 +490,55 @@ def test_without_decision_chips_buttons_keep_core_order():
         ("Not exactly, let me re-submit", "fm_data_box:1"),
         *((f"Type {n}", f"fm_suggested_action:{n + 2}") for n in range(8)),
     ]
+
+
+def _runbook(title, doc="", **metadata) -> dict:
+    metadata = {"document_id": doc or f"doc-{title}", "title": title, **metadata}
+    return {"type": "knowledge_base", "content": "…", "metadata": metadata}
+
+
+#: As core redacts a runbook the reader may not open (contract 13.1.0).
+_RESTRICTED = {
+    "type": "knowledge_base",
+    "content": "",
+    "metadata": {"access": "restricted", "runbook": 1},
+}
+
+
+@pytest.mark.parametrize(
+    ("sources", "line"),
+    [
+        ([], None),
+        ([_runbook("Redis OOM")], "Sources: Redis OOM"),
+        ([_runbook(t) for t in "BAC"], "Sources: B, A, C"),
+        ([_runbook(t) for t in "ABCDE"], "Sources: A, B, C and 2 more"),
+        # Two sections of one runbook, and two runbooks with one title.
+        ([_runbook("A", "1"), _runbook("A", "1"), _runbook("B", "2")], "Sources: A, B"),
+        ([_runbook("A", "1"), _runbook("A", "2")], "Sources: A"),
+        ([_RESTRICTED], None),
+        ([_RESTRICTED, _runbook("A")], "Sources: A"),
+        ([{"type": "knowledge_base", "metadata": None}, _runbook(None), _runbook(" ")], None),
+        ([{**_runbook("app.log"), "type": "log_file"}], None),
+        ([_runbook("<!channel>\n& more")], "Sources: &lt;!channel> &amp; more"),
+        ([_runbook("x" * 81)], "Sources: " + "x" * 79 + "…"),
+    ],
+)
+def test_sources_line_names_the_runbooks_a_reply_cites(sources, line):
+    result = TurnResult(agent_response="Restart it.", sources=sources)
+    blocks = build_turn_blocks(result)
+    assert _context_texts(blocks) == ([line] if line else [])
+    if line:
+        assert blocks[1]["type"] == "context"  # right under the reply
+
+
+def test_a_runbook_title_cannot_pass_for_the_case_pointer():
+    # Thread recovery reads the case pointer out of this app's context blocks.
+    title = ":card_index_dividers: `case_someoneelse`"
+    result = TurnResult(agent_response="ok", sources=[_runbook(title)])
+
+    def found(**kwargs):
+        message = {"user": "UBOT", "blocks": build_turn_blocks(result, **kwargs)}
+        return case_id_in_message(message, bot_user_id="UBOT", bot_id=None)
+
+    assert found() is None
+    assert found(case_id="case_ours") == "case_ours"
