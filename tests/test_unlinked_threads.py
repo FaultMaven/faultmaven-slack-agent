@@ -21,6 +21,7 @@ import listeners._turn as turn_mod
 from faultmaven.client import TurnResult
 from listeners.assistant import build_assistant
 from listeners.events import register_events
+from rendering import build_turn_blocks
 from store import CaseStore
 
 _LOG = logging.getLogger("test")
@@ -360,6 +361,28 @@ def test_a_lost_mapping_is_recovered_from_the_thread_itself(tmp_path):
     # the engine its own transcript as a fresh symptom.
     assert store.is_seeded("T1", "C1", "TS1")
     assert fm.turns[0][1].get("pasted_content") is None
+    store.close()
+
+
+def test_an_opening_reply_with_live_buttons_is_recovered(tmp_path):
+    """The reply as the agent posts it: its buttons come before the case
+    pointer, and a button's ``text`` is an object, not a string."""
+
+    store = CaseStore(str(tmp_path / "cases.db"))
+    fm, client, app = _FakeFM(), _FakeClient(), _FakeApp()
+    opening = TurnResult(
+        agent_response="Looking at the restarts",
+        suggested_actions=[{"type": "DECIDE", "label": "Roll back", "payload": "roll back"}],
+    )
+    blocks = build_turn_blocks(opening, case_id="case_abc")
+    assert [b["type"] for b in blocks] == ["section", "actions", "context"]
+    client.history = [_HUMAN, {**_bot_reply("Looking at the restarts"), "blocks": blocks}]
+    register_events(app, fm, store)
+
+    _reply(app, client)
+
+    assert store.get("T1", "C1", "TS1") == "case_abc"
+    assert [c for c, _ in fm.turns] == ["case_abc"]
     store.close()
 
 
