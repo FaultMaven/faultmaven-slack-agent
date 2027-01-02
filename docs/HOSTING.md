@@ -266,8 +266,8 @@ authenticate through WorkOS/PKCE.
 
 A case started in Slack belongs to the workspace's service account, so it searches
 the runbooks that account can read. It leaves out the ones that ship with
-FaultMaven, because not all of them have been reviewed yet, and nobody can change
-that from Slack. Until someone shares a runbook with the workspace's team, there is
+FaultMaven: they are an optional extra, with no guarantee that they help. Nobody can
+change that from Slack. Until someone shares a runbook with the workspace's team, there is
 usually nothing to search. To give Slack investigations runbooks, on the FaultMaven
 side:
 
