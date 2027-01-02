@@ -95,7 +95,7 @@ collaborate in the thread:
   of the runbooks it used, or found for your question (the first three, then how
   many more). No line means the reply cites none. An investigation started in
   Slack leaves out the runbooks that ship with FaultMaven unless whoever runs
-  FaultMaven turned them on. Asking what the knowledge base holds still finds them.
+  FaultMaven turned them on.
 
 ### Sharing data: a snippet or a file, not the message text
 
